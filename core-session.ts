@@ -726,10 +726,29 @@ export class Sessions {
             received_at: message.receivedAt, timezone: message.timezone });
         }
       };
+      // Only an explicit, immediate private lookup can receive one correction.
+      // Never replay a business call, turn an acknowledgement into permission,
+      // or reinterpret scheduled messages, quoted examples or merged input.
+      const privateLookup = channelId === "qq" && source.peer.startsWith("direct:") &&
+        !!route?.messageId && !transient && !task && !isolated && !literalExample &&
+        text.length <= 180 && !channelPictures.length &&
+        !/提醒|定时|闹钟|到点|每[天周月]|明天|后天|以后|稍后|分钟后|小时后|不要|不需要|不必|不用|别查|取消|停止|先别|为什么|怎么说|复述|翻译|示例|假如|如果|[“”「」『』"‘’]/.test(text) &&
+        /^(?:[\u4e00-\u9fff]{1,4}[，, ]+)?(?:麻烦|请|那|现在|帮我|你|给我|再|先|去|做个|做一次|来个|全面|系统|认真|仔细|\s)*(?:自查|自检|体检|排查|检查一下|查一下|查查|查询|搜一下|搜索一下|核对一下|检查.{0,12}状态)/.test(text.trim());
+      const selfCheck = privateLookup && /自查|自检|体检/.test(text);
+      const canInspect = (name: string) =>
+        /^(?:(?:vision|voice|surf|search|bilibili|studio|gallery|ear|qq|system|computer|autonomy|memory|ledger|image|draw)_status|inspect_execution|gallery_list)$/.test(name);
+      if (selfCheck) messages.push({role: "user", content:
+        "【本轮执行提示】请仅按本次来信做只读自查，优先实际调用可用的各模块状态工具。不要更改配置、发送额外消息或重复检查同一项。只依据本轮工具实际返回的证据，用一段不超过240字的纯文字说明检查范围、已证实异常和无法核实之处。禁用表格、列表和重复结论。状态查询不能证明实际功能成功。可选项未启用、独立组件数量为零不代表故障，不能凭此推断故障原因。"});
+      let corrected = false, businessRequested = false, acknowledged = false;
+      const recoveryCalls = new Set<string>();
+      let recoveryRounds = 0;
       // Completion is the model's decision; cancellation, permissions and context capacity still apply.
       for (let round = 0; ; round++) {
         turn.round = round + 1;
-        const activeTools = memoryWriteRejected ? [] : toolList;
+        const activeTools = memoryWriteRejected ? [] : !corrected && !selfCheck ? toolList :
+          toolList.filter((t: any) => canInspect(t.function.name) ||
+            (selfCheck && !corrected && !acknowledged && t.function.name === "qq_acknowledge") ||
+            (!selfCheck && /^(?:gallery_search|draw_task)$/.test(t.function.name)));
         while (input?.hasPending()) await consumeInput();
         signal.throwIfAborted();
         const requestSignal = mediaSignals.length ? AbortSignal.any([signal, ...mediaSignals]) : signal;
@@ -805,15 +824,52 @@ export class Sessions {
         streamed = streamed.replace(/^\s*(?:【|\[)历史来源[^\]】]*(?:】|\])[\s]*/, "");
         if (streamed) (stream?.push ?? onChunk)(streamed);
         }
+        const checking = privateLookup && !literalExample && !input?.hasPending() &&
+          !messages.some(m => typeof m.content === "string" && m.content.startsWith("【本轮用户补充；"));
+        let retryPromise = false;
+        if ((checking || corrected || selfCheck) && reply.toolCalls.length) {
+          const blocked = reply.toolCalls.some((call: any) => {
+            if (call.name === "qq_acknowledge") {
+              if (acknowledged || corrected) return true;
+              acknowledged = true;
+            }
+            if (!corrected && !selfCheck) return false;
+            const key = selfCheck && call.name.endsWith("_status") ? call.name : call.name + ":" + call.arguments;
+            if (recoveryCalls.has(key) || !activeTools.some((t: any) => t.function.name === call.name)) return true;
+            recoveryCalls.add(key);
+            return false;
+          });
+          if (blocked || ((corrected || selfCheck) && ++recoveryRounds > 12)) {
+            await execution?.write("promise_stop", { round: turn.round });
+            reply = { ...reply, toolCalls: [], text: "检查已停止，未能完成全部核实。我没有重复执行。"};
+          } else if (reply.toolCalls.some((c: any) => c.name !== "qq_acknowledge")) businessRequested = true;
+        }
+        if (checking && !businessRequested && !reply.toolCalls.length && !memoryWriteRejected) {
+          const line = (reply.text ?? "").trim();
+          if ((selfCheck && /全部正常|一切正常|检查完毕|自查完成|全部通过/.test(line)) || (line.length <= 100 && !/没法|不能|无法|失败|不支持|需要你|权限|已经|结果|查完|查到|正常|异常|已完成|没有发现|[?？]/.test(line) &&
+              /(?:我|马上|这就|现在|先|正在|开始|挨个|逐项|立即|立刻|去).{0,12}(?:查|检|核对|搜|看看|看一下|扫一遍)|(?:自查|检查|体检|排查).{0,5}(?:开始|进行中)|^(?:好[的嘞]?|收到|稍等|等我|马上来)[\s，。！!~🐳]*$/u.test(line))) {
+            if (!corrected && activeTools.some((t: any) => canInspect(t.function.name))) {
+              corrected = retryPromise = true;
+              await execution?.write("promise_retry", { round: turn.round });
+            } else {
+              await execution?.write("promise_stop", { round: turn.round });
+              reply = { ...reply, text: "这次没能启动实际查询，没有可核实的结果。已停止重试。" };
+            }
+          }
+        }
         // Structured calls are authoritative, even when the provider also
         // supplied literal markup in content. Never construct calls from text.
         if (reply.toolCalls.length) stream?.flushUnclassified();
         await execution?.write("model_result", { round: turn.round, elapsed_ms: Date.now() - modelStarted,
-          usage: reply.usage, tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length });
+          usage: reply.usage, tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length && !retryPromise });
         measured = requestUsage(reply.usage, p.provider, limit.tokens);
         if (contextScope && measured) measured.context_scope = contextScope;
         if (engine) await engine.usage(id, "chat", reply.usage);
         requestSignal.throwIfAborted();
+        if (retryPromise) {
+          messages.push({ role: "user", content: "【系统执行提示】上一条候选回复只有计划，未投递。请遵守原请求的范围与限制，仅使用现有只读工具核实后汇总。不要再接话或承诺稍后执行。不能核实请说明限制，禁止编造。" });
+          continue;
+        }
         if (!reply.toolCalls.length) {
           // Seal synchronously after the last await. Unsent candidates never enter history.
           if (input && !input.tryFinish()) {
@@ -939,6 +995,12 @@ export class Sessions {
           }) })) : attachments;
           diagnostics.event("context.change", { operation: "append", source: "tool_attachments", after });
         }
+      }
+      if (selfCheck && final) {
+        // QQ can split every newline into a separate send, including table borders.
+        const lines = final.split(/\r?\n/).map(line => line.trim()).filter(line =>
+          line && !/^\|?[\s:|-]+\|?$/.test(line));
+        final = [...new Set(lines)].join(" ").trim();
       }
       if (!final) throw new EmptyModelResponseError(undefined);
       // 主模型有时会把历史里的【历史来源 …】元数据标签照抄进回复（尤其是引用/复述历史时）。

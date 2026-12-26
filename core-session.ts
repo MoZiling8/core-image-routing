@@ -712,10 +712,12 @@ export class Sessions {
         ts: message.receivedAt, timezone: message.timezone });
       // 补充在接收时就落盘：模型报错或取消也不能把它弄丢。
       input?.setPersister(async (message) => { await memory.appendEvent(inputRow(message)); });
+      let supplemented = false;
       const consumeInput = async () => {
         if (!input) return;
         for (const message of await input.take()) {
           signal.throwIfAborted();
+          supplemented = true;
           literalExample ||= requestsProtocolExample(message.text);
           const row = inputRow(message);
           // 接收时就落过盘的，这里不再写一遍；排队中的轮次还没挂 persister，由这里补
@@ -750,11 +752,45 @@ export class Sessions {
           (evidence ? "本机过滤后的记录（时间为本地时间，必须与当前状态核对）" + JSON.stringify(evidence) : "")});
       let corrected = false, businessRequested = false, acknowledged = false;
       const recoveryCalls = new Set<string>();
+      const privateVoice = channelId === "qq" && !!route?.messageId && !!route.sender &&
+        source.peer === "direct:" + route.sender && !transient && !task && !isolated && !literalExample && !channelPictures.length;
+      // Literal, self-addressed speech commands only. No model-supplied recipient or online fallback.
+      const say = privateVoice && /^\d+$/.test(route.sender!) && session.permission !== "off" &&
+        offeredNames.has("qq_say") && tools.entries?.get("qq_say")?.origin?.plugin === "voice/speak"
+        ? /^(?:请|麻烦你)?(?:直接)?(?:用\s*(Edge|本地)\s*)?(?:给我)?发(?:一条|个)?(?:QQ)?语音[，,:： ]*说[：: ]*“([^“”\r\n]{1,400})”[。！! ]*(?:只发一次[。！!]?)?$/i.exec(text.trim()) : null;
+      const speechOnly = privateVoice && /语音/.test(text) &&
+        !/文字|文本|打字|另外|然后|并且|顺便|再帮|再发|解释|说明|提醒|定时|明天|分钟后|同时|还要|[?？]|自查|查一下/.test(text.replace(/“[^”]*”/g,""));
+      function deliveredVoice(r: any) {
+        const v = r?.result;
+        return r?.ok === true && v?.confirmed === true && !v.duplicate && v.status === "sent" && v.sessionId === id &&
+          String(v.userId) === route?.sender && v.parts?.length === 1 && v.parts[0]?.type === "voice" && v.parts[0]?.state === "sent";
+      }
+      const composeVoice = !say && speechOnly && !!route?.sender && /^\d+$/.test(route.sender) &&
+        !selfCheck && !privateLookup && session.permission !== "off" && offeredNames.has("qq_say") &&
+        tools.entries?.get("qq_say")?.origin?.plugin === "voice/speak" &&
+        !/别|不[要用必]|禁止|如果|假如|取消|停止|稍后|以后|转发|给他|给她|给别人|示例|翻译|[Ee][Dd][Gg][Ee]|晓晓|查询|查看|执行|打开|设置|搜索|画图|再帮|再给|以及/.test(text) &&
+        /^(?:[\u4e00-\u9fff]{1,4}[，,]\s*)?(?:请|麻烦你)?(?:现在|直接)?(?:给我发|发给我|发|来)(?:一条|条|一段|段|个|一段短)?(?:QQ)?语音(?:说|聊|讲|读|打|问|吧|呀|啊|嘛|[，,。！! ]|$).{0,80}$/i.test(text.trim());
+      const sendSpeech = async (script: string) => {
+          const args = {userId:route!.sender!, text:script,
+            actionId:"voice-" + createHash("sha256").update(JSON.stringify([id,route!.sender,route!.messageId])).digest("hex").slice(0,32),
+            ...(say?.[1]?.toLowerCase()==="edge" ? {voice:"edge:zh-CN-XiaoxiaoNeural"} : {})};
+          const callId = randomUUID();
+          const r = await tools.call("qq_say", args, { ...session, explicitSpeech: say?.[1]?.toLowerCase() }, callId, turn);
+          const sent = deliveredVoice(r);
+          await execution?.write("voice_command", {confirmed:sent, round:turn.round});
+          if (!input || input.tryFinish()) {
+            if (sent) Object.assign(turn,{confirmedQQVoice:route!.messageId});
+            final = sent ? "语音内容记录：" + args.text : "这条语音没有拿到新的发送成功回执，未自动重发。";
+            return true;
+          }
+          messages.push({role:"user",content:sent?"上一条语音已送达，不要重发，请处理补充消息。":"上一条语音未确认，请勿重发。"});
+          return false;
+      };
       let recoveryRounds = 0;
       // Completion is the model's decision; cancellation, permissions and context capacity still apply.
       for (let round = 0; ; round++) {
         turn.round = round + 1;
-        const activeTools = memoryWriteRejected ? [] : !corrected && !selfCheck ? toolList :
+        const activeTools = memoryWriteRejected || (composeVoice && !round && !supplemented && !input?.hasPending()) ? [] : !corrected && !selfCheck ? toolList :
           toolList.filter((t: any) => canInspect(t.function.name) ||
             (selfCheck && !corrected && !acknowledged && t.function.name === "qq_acknowledge") ||
             (!selfCheck && /^(?:gallery_search|draw_task)$/.test(t.function.name)));
@@ -774,6 +810,10 @@ export class Sessions {
           throw Error(
             "本轮内容或工具结果超出模型上下文预算，请减少输入或切换更大上下文模型",
           );
+        }
+        if (round === 0 && say && say[2].trim() && !supplemented && !input?.hasPending()) {
+          if (await sendSpeech(say[2].trim())) break;
+          continue;
         }
         const modelStarted = Date.now();
         await execution?.write("model_start", { round: turn.round });
@@ -796,7 +836,8 @@ export class Sessions {
         let reply;
         try {
           reply = await llm.chat({
-            provider: p.provider, messages, tools: activeTools,
+            provider: p.provider, messages: composeVoice && !round && !supplemented ? [...messages,
+              {role:"user" as const,content:"只写这次需要念给我的简短口播稿，纯文字，不加标签、表情、动作、发送说明或工具调用。系统会在权限检查后负责转为真实语音。"}] : messages, tools: activeTools,
             onChunk: channelPictures.length ? undefined : stream?.push ?? onChunk, signal: requestSignal,
             ...(channelPictures.length && { privateChannelImages: true }),
             ...(task && { privateTaskData: true }),
@@ -875,6 +916,14 @@ export class Sessions {
         if (contextScope && measured) measured.context_scope = contextScope;
         if (engine) await engine.usage(id, "chat", reply.usage);
         requestSignal.throwIfAborted();
+        if (composeVoice && round === 0 && !supplemented && !input?.hasPending()) {
+          const script = String(reply.text || "").replace(/^\s*\[QQ\s*语音\]\s*/i, "").trim();
+          if (!reply.toolCalls.length && script && script.length <= 400 && !/[<>]|已发[送出]|无法发送|不能发送/.test(script)) {
+            if (await sendSpeech(script)) break;
+            continue;
+          }
+          reply = { ...reply, text:"这次没有生成可用的语音稿，未发送语音。", toolCalls:[] };
+        }
         if (retryPromise) {
           messages.push({ role: "user", content: "【系统执行提示】上一条候选回复只有计划，未投递。请遵守原请求的范围与限制，仅使用现有只读工具核实后汇总。不要再接话或承诺稍后执行。不能核实请说明限制，禁止编造。" });
           continue;
@@ -918,6 +967,7 @@ export class Sessions {
         // Protect the entire batch before any call can log parameters or fail.
         if (reply.toolCalls.some((call: any) => (!allowed || (offeredNames.has(call.name) && allowed.has(call.name) &&
             tools.entries?.get(call.name) === allowed.get(call.name))) && tools.entries?.get(call.name)?.transientResult)) turn.transient = true;
+        let spoken = "";
         const attachments = [];
         let superseded = false;
         for (const call of reply.toolCalls) {
@@ -936,6 +986,8 @@ export class Sessions {
           } else try {
             if (allowed && (!offeredNames.has(call.name) || !allowed.has(call.name) || tools.entries?.get(call.name) !== allowed.get(call.name)))
               throw Error("工具不在本次隔离任务允许的范围内，或已被停用/重载");
+            if (call.name === "qq_say" && /^edge:/i.test(String(JSON.parse(call.arguments).voice)))
+              throw Error("联网语音须由本人明确指定，例如：用 Edge 给我发语音说“你好”。");
             executedToolIds.add(call.id);
             const runTool = () => tools.call(
               call.name,
@@ -958,6 +1010,9 @@ export class Sessions {
           if (!superseded && !result.ok && ["remember_fact", "edit_facts"].includes(call.name))
             memoryWriteRejected = true;
           if (evidence && !superseded && call.name !== "qq_acknowledge") probes.set(call.name, result);
+          if (speechOnly && !supplemented && !superseded && reply.toolCalls.length === 1 &&
+              call.name === "qq_say" && toolOrigin?.plugin === "voice/speak" && deliveredVoice(result))
+            spoken = "语音内容记录：" + String((result.result as any).text || "已发送");
           const media = tools.multimodal?.(result);
           const storedResult = tools.stored?.(result) ?? (turn.transient ? { ok: result.ok, result: null, transient: true } : result);
           if (channelPictures.length && (echoesPictures(JSON.stringify(storedResult)) ||
@@ -994,6 +1049,11 @@ export class Sessions {
             content: JSON.stringify(media ? { ok: true, result: "临时内容块见本批工具结果后的附件；仅供当前轮读取" } : result),
           });
           diagnostics?.event("context.change", { operation: "append", source: "tool_result", after: messages.at(-1) });
+        }
+        if (spoken && (!input || input.tryFinish())) {
+          Object.assign(turn,{confirmedQQVoice:route!.messageId});
+          final = spoken;
+          break;
         }
         messages.push(...attachments);
         if (attachments.length && diagnostics?.enabled) {

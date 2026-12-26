@@ -755,9 +755,10 @@ export class Sessions {
       const privateVoice = channelId === "qq" && !!route?.messageId && !!route.sender &&
         source.peer === "direct:" + route.sender && !transient && !task && !isolated && !literalExample && !channelPictures.length;
       // Literal, self-addressed speech commands only. No model-supplied recipient or online fallback.
+      const localSpeechOnly = privateVoice && /(?:用|走|仅限|切到)\s*(?:本机|本地|Breeze)|(?:不要|禁止|不许|别|不)\s*(?:联网|上云|用\s*Edge)/i.test(text.replace(/“[^”]*”/g,""));
       const say = privateVoice && /^\d+$/.test(route.sender!) && session.permission !== "off" &&
         offeredNames.has("qq_say") && tools.entries?.get("qq_say")?.origin?.plugin === "voice/speak"
-        ? /^(?:请|麻烦你)?(?:直接)?(?:用\s*(Edge|本地)\s*)?(?:给我)?发(?:一条|个)?(?:QQ)?语音[，,:： ]*说[：: ]*“([^“”\r\n]{1,400})”[。！! ]*(?:只发一次[。！!]?)?$/i.exec(text.trim()) : null;
+        ? /^(?:请|麻烦你)?(?:直接)?(?:用\s*(Edge|本地|Breeze)\s*)?(?:给我)?发(?:一条|个)?(?:QQ)?语音[，,:： ]*说[：: ]*“([^“”\r\n]{1,400})”[。！! ]*(?:只发一次[。！!]?)?$/i.exec(text.trim()) : null;
       const speechOnly = privateVoice && /语音/.test(text) &&
         !/文字|文本|打字|另外|然后|并且|顺便|再帮|再发|解释|说明|提醒|定时|明天|分钟后|同时|还要|[?？]|自查|查一下/.test(text.replace(/“[^”]*”/g,""));
       function deliveredVoice(r: any) {
@@ -775,7 +776,7 @@ export class Sessions {
             actionId:"voice-" + createHash("sha256").update(JSON.stringify([id,route!.sender,route!.messageId])).digest("hex").slice(0,32),
             ...(say?.[1]?.toLowerCase()==="edge" ? {voice:"edge:zh-CN-XiaoxiaoNeural"} : {})};
           const callId = randomUUID();
-          const r = await tools.call("qq_say", args, { ...session, explicitSpeech: say?.[1]?.toLowerCase() }, callId, turn);
+          const r = await tools.call("qq_say", args, { ...session, explicitSpeech: localSpeechOnly ? "本地" : say?.[1]?.toLowerCase() }, callId, turn);
           const sent = deliveredVoice(r);
           await execution?.write("voice_command", {confirmed:sent, round:turn.round});
           if (!input || input.tryFinish()) {
@@ -992,7 +993,8 @@ export class Sessions {
             const runTool = () => tools.call(
               call.name,
               JSON.parse(call.arguments),
-              mediaSignals.length ? { ...session, signal: toolSignal } : session,
+              call.name === "qq_say" && localSpeechOnly ? { ...session, signal:toolSignal, explicitSpeech:"本地" } :
+                mediaSignals.length ? { ...session, signal: toolSignal } : session,
               call.id,
               turn,
             );
@@ -1230,6 +1232,16 @@ function checkReport(e: Awaited<ReturnType<typeof checkEvidence>>, probes: Map<s
     if (v.configValid === false) pending.add(label + "配置校验未通过");
     else if (v.ready === false) pending.add(label + "未就绪");
     if (name === "voice_status") {
+      if (v.edgeFirst === true) {
+        details.push(v.edgeOnline === true ? "Edge 语音接口可连接" : "Edge 语音接口待核实");
+        const backup = v.breezeStatus;
+        if (backup === "ready") details.push("本机备用语音在线");
+        else if (backup === "standby") details.push("本机备用语音待机");
+        else if (backup === "starting") details.push("本机备用语音正在启动");
+        else if (backup === "manual") details.push("备用语音自动启动已关闭");
+        else pending.add("本机备用语音待核实");
+        continue;
+      }
       switch (v.status) {
         case "ready": details.push("语音服务可连接"); break;
         case "standby": details.push("语音待机，使用时自动启动"); break;

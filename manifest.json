@@ -1,6 +1,6 @@
 {
   "module": "core-image-routing",
-  "version": "2026.12.27.7",
+  "version": "2026.12.27.8",
   "files": [
     {
       "source": "core-index.ts",
@@ -25,8 +25,9 @@
     {
       "source": "core-session.ts",
       "path": "core/session.ts",
-      "sha256": "4abbbd017548c450aae96f9d100b615da7d25faaabdc629fc4f4ed7a30631f28",
+      "sha256": "8965a802ca34045ff6f3c2e1f4e20e336072c79664389a6c487c8c7beadf437f",
       "accept": [
+        "8965a802ca34045ff6f3c2e1f4e20e336072c79664389a6c487c8c7beadf437f",
         "4abbbd017548c450aae96f9d100b615da7d25faaabdc629fc4f4ed7a30631f28",
         "ac3ab65f0070faadb208d1e7f75f995d0060e7d4085148df43b874be802e46e5",
         "50cb7c829cf03176b73a469b1901a1899c493d726f1cf8d0652c9074ce47e3b4",
@@ -164,6 +165,16 @@
       "accept": [
         "6aa2e179fb71d247e76c06a1b190071cfd933c76d0cb1dc3c8eeb8a9a3d3ffa4",
         "8d23ad625d112fb3122b85e4b7e0be9a0e8c5cdb6d08875517fb58edd50beefc"
+      ],
+      "create": false
+    },
+    {
+      "source": "core-channels.ts",
+      "path": "core/channels.ts",
+      "sha256": "892fd0e71490eed7b4f7dddcc268537323d4838cae25f5a684a160de3e8943e7",
+      "accept": [
+        "892fd0e71490eed7b4f7dddcc268537323d4838cae25f5a684a160de3e8943e7",
+        "65455bb790f706913133434739dd8917c6650aa292f81d9d45bbc8b57238630b"
       ],
       "create": false
     }

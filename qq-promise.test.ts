@@ -53,6 +53,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
+    entries: new Map([["qq_say",{origin:{plugin:"voice/speak"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string) => { effects++; return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -149,3 +150,33 @@ for (const mode of [...Object.keys(voices).map(k=>"voice-"+k),"idle","disabled",
     else assert.match(reply,/因空闲关闭/);
   });
 }
+
+for (const [kind,question,expected] of [
+  ["spoken","给我发条语音打招呼",0],["mixed","给我发语音，顺便发文字",1],
+  ["failed","给我发语音",1],["other","给我发语音",1],["uncertain","给我发语音",1],["duplicate","给我发语音",1],
+  ["timer","提醒我明天发语音",1],["unrelated","今天天气如何",1],
+  ["plain","给我发语音说“你好”",0],["edge","用 Edge 给我发语音说“你好”",0],
+] as const) test("QQ voice "+kind,async t=>{
+  const f=await fixture(t);
+  const fast=kind==="plain"||kind==="edge";
+  if(fast)await f.handle.bind("direct:123456","shared");
+  const user=fast?"123456":"friend";
+  f.extra.set("qq_say",{ok:true,result:{sessionId:"shared",userId:kind==="other"?"other":user,
+    status:kind==="failed"?"error":"sent",duplicate:kind==="duplicate",confirmed:kind!=="uncertain",parts:[{type:"voice",state:"sent"}],text:"你好"}});
+  f.behavior.model=async n=>n===1?invoke(n,"qq_say"):answer("其他内容");
+  const msg={...incoming("voice",question),peer:"direct:"+user,sender:user};
+  const r=await f.handle.receive(msg);
+  assert.equal(r.status,"sent");assert.equal(f.sends.length,expected);
+  assert.equal(f.requests.length,fast?0:expected+1);
+  await f.handle.receive(msg);assert.equal(f.effects(),1);
+});
+
+test("natural speech records a real delivery, not a model label",async t=>{
+  const f=await fixture(t);
+  await f.handle.bind("direct:123456","shared");
+  f.extra.set("qq_say",{ok:true,result:{sessionId:"shared",userId:"123456",status:"sent",confirmed:true,parts:[{type:"voice",state:"sent"}]}});
+  f.behavior.model=async ()=>answer("[QQ 语音] 早安");
+  const r=await f.handle.receive({...incoming("say","给我发条语音打个招呼"),peer:"direct:123456",sender:"123456"});
+  assert.equal(r.status,"sent");assert.equal(f.effects(),1);assert.equal(f.sends.length,0);
+  assert.equal(f.requests.length,1);
+});

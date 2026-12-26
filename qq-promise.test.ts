@@ -103,7 +103,8 @@ for(const [title,question,replies,calls,effects,expected] of [
  assert.ok(!f.sends.includes(promise)); if(title==="table")assert.equal(f.sends[0],"状态 视觉可用");
 });
 
-for (const mode of ["idle","disabled","stale","restarted","missing","failed","recovered","online","remote","queryFailure","optional","ordinary"]) {
+const voices: Record<string,string> = {ready:"语音服务可连接",standby:"语音待机，使用时自动启动",starting:"语音引擎正在启动",manual:"语音自动启动已关闭",missing:"语音程序或模型文件不可用",start_failed:"最近一次语音启动未成功",unknown:"语音服务连接状态待核实"};
+for (const mode of [...Object.keys(voices).map(k=>"voice-"+k),"idle","disabled","stale","restarted","missing","failed","recovered","online","remote","queryFailure","optional","ordinary"]) {
   test("diagnosis "+mode, async t=>{
     const f = await fixture(t);
     const at = (seconds:number) => new Date(Date.now()-seconds*1000);
@@ -126,7 +127,7 @@ for (const mode of ["idle","disabled","stale","restarted","missing","failed","re
     ].join("\n"));
     f.extra.set("studio_status",{ok:mode!=="queryFailure",result:"· comfy："+(mode==="online"?"在线":"离线")});
     f.extra.set("bilibili_status",{ok:true,result:{danmakuEnabled:false}});
-    f.extra.set("voice_status",{ok:true,result:{status:"stopped"}});
+    f.extra.set("voice_status",{ok:true,result:{status:mode.startsWith("voice-")?mode.slice(6):"stopped"}});
     f.behavior.model=async n=>mode==="ordinary"?answer("早呀"):n===1?invoke(n,"studio_status"):
       n===2?invoke(n,"bilibili_status"):n===3?invoke(n,"voice_status"):answer("显卡崩溃！需要重装！全部故障！");
     await f.handle.receive(incoming("one",mode==="ordinary"?"早上好":check));
@@ -137,6 +138,7 @@ for (const mode of ["idle","disabled","stale","restarted","missing","failed","re
     assert.match(JSON.stringify(f.requests[0]),/本机过滤后的记录/);
     assert.doesNotMatch(reply,/崩溃|重装|全部故障/);
     assert.match(reply,/弹幕未启用/);
+    if(mode.startsWith("voice-"))assert.ok(reply.includes(voices[mode.slice(6)]),reply);
     if(mode==="disabled"){assert.match(reply,/麦克风、唱歌/);assert.doesNotMatch(reply,/近期日志有插件失败/);}
     if(mode==="failed")assert.match(reply,/失败记录.*麦克风/);
     if(mode==="recovered")assert.doesNotMatch(reply,/近期日志有插件失败/);

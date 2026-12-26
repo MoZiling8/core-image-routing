@@ -1169,7 +1169,17 @@ function checkReport(e: Awaited<ReturnType<typeof checkEvidence>>, probes: Map<s
     if (v.loggedIn === false) pending.add(label + "未登录");
     if (v.configValid === false) pending.add(label + "配置校验未通过");
     else if (v.ready === false) pending.add(label + "未就绪");
-    if (name === "voice_status" && v.status === "stopped") details.push("语音引擎当前未运行，原因未核实");
+    if (name === "voice_status") {
+      switch (v.status) {
+        case "ready": details.push("语音服务可连接"); break;
+        case "standby": details.push("语音待机，使用时自动启动"); break;
+        case "starting": details.push("语音引擎正在启动"); break;
+        case "manual": details.push("语音自动启动已关闭"); break;
+        case "missing": pending.add("语音程序或模型文件不可用"); break;
+        case "start_failed": pending.add("最近一次语音启动未成功"); break;
+        default: pending.add("语音服务连接状态待核实");
+      }
+    }
     if (name === "studio_status" && typeof v === "string") {
       const state = /^· comfy[：:]\s*(未启用|在线|离线)/m.exec(v)?.[1];
       if (state === "未启用") off.add("ComfyUI");

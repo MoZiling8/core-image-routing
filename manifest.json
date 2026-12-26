@@ -1,6 +1,6 @@
 {
   "module": "core-image-routing",
-  "version": "2026.12.27.1",
+  "version": "2026.12.27.2",
   "files": [
     {
       "source": "core-index.ts",
@@ -38,8 +38,9 @@
     {
       "source": "gallery-index.ts",
       "path": "plugins/gallery/src/index.ts",
-      "sha256": "46f14b9afcf3104229e50f96060b440e9b7b42b583d5a42c105d6d7fa35b40bf",
+      "sha256": "4a72a84e12f3ee829d9e4353b744706b4ebc02b6ea4372b07c9a2e8f008902d6",
       "accept": [
+        "4a72a84e12f3ee829d9e4353b744706b4ebc02b6ea4372b07c9a2e8f008902d6",
         "46f14b9afcf3104229e50f96060b440e9b7b42b583d5a42c105d6d7fa35b40bf",
         "859e11a1a58e93fcbc77b8f4913108b83016641a371cb107489ce9eb8cd1e04f",
         "3aa78b45f00479d5a42edd1e097ffb8c010c9cd2ddddae75732dce77ec45e7b9",
@@ -86,11 +87,12 @@
       "path": "plugins/gallery/src/page.js",
       "source": "gallery-page.js",
       "accept": [
+        "63b0725cc021bb9605a661572afb420e45a213064cc0535f1f6fba9112a57aab",
         "b8164ecf1c5522d62082f97e990bc0af6fe96fa43b03dbdd33c386b5ed6990be",
         "ad4815f5569a8a13ee565d29ab60309a8aa7c6e65e2bc95908efcca29bc6e950"
       ],
       "create": false,
-      "sha256": "b8164ecf1c5522d62082f97e990bc0af6fe96fa43b03dbdd33c386b5ed6990be"
+      "sha256": "63b0725cc021bb9605a661572afb420e45a213064cc0535f1f6fba9112a57aab"
     },
     {
       "source": "gpu-lease.ts",
@@ -131,6 +133,36 @@
         "8e3e1b33d7405ca3093d8ece8b3c22953d212a87006eeaeb99d22b9dcd83cafe"
       ],
       "create": true
+    },
+    {
+      "source": "gallery-runtime.ts",
+      "path": "plugins/gallery/src/runtime.ts",
+      "sha256": "651ced62f53019793a1afe6f15c86e094540bd3a4b586472c9fd62eb48519807",
+      "accept": [
+        "651ced62f53019793a1afe6f15c86e094540bd3a4b586472c9fd62eb48519807",
+        "7803c38da28606ce4b4279ddfccd7c2fe327cb6097df78451e0d0c432967da5b"
+      ],
+      "create": false
+    },
+    {
+      "source": "gallery-page.html",
+      "path": "plugins/gallery/src/page.html",
+      "sha256": "0528c52adbe48f99cd844ea96b09d07395b1317f77e450522ef5599a91b04d01",
+      "accept": [
+        "0528c52adbe48f99cd844ea96b09d07395b1317f77e450522ef5599a91b04d01",
+        "86cc914efb03861ac23eff879d6e617ac44249a1f2db3e156c117057b64e626c"
+      ],
+      "create": false
+    },
+    {
+      "source": "gallery-store.ts",
+      "path": "plugins/gallery/src/store.ts",
+      "sha256": "6aa2e179fb71d247e76c06a1b190071cfd933c76d0cb1dc3c8eeb8a9a3d3ffa4",
+      "accept": [
+        "6aa2e179fb71d247e76c06a1b190071cfd933c76d0cb1dc3c8eeb8a9a3d3ffa4",
+        "8d23ad625d112fb3122b85e4b7e0be9a0e8c5cdb6d08875517fb58edd50beefc"
+      ],
+      "create": false
     }
   ]
 }

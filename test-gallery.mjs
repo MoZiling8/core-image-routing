@@ -81,6 +81,15 @@ test('gallery_view stored & temporary pictures, original preservation and gates'
     const gaps=await request({action:'indexGaps'});
     assert.equal(gaps.missing,inputs.length);
     assert.equal(gaps.needsCaption,0);
+    assert.deepEqual(gaps.captionIds,[]);
+    const originalEmbed=Models.prototype.embed;
+    Models.prototype.embed=async()=>({space:'synthetic',values:[1,0],model:'mock'});
+    try{
+      const answer=await tools.gallery_search.run({query:'sample'},{id:'one',signal:controller.signal});
+      assert.equal(answer.purpose,'any');assert.equal(answer.candidates.length,0);
+      assert.ok(answer.note.includes('日期'));
+      assert.equal((await tools.gallery_search.run({query:'sample',purpose:'image'},{id:'one',signal:controller.signal})).purpose,'image');
+    }finally{Models.prototype.embed=originalEmbed}
     // Exercise the configured read-through path in a second, isolated lifecycle.
     const freshTools={},freshClean=[],freshAbort=new AbortController();
     let freshGallery;

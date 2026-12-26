@@ -554,14 +554,13 @@ $("prepare").onclick = task(async () => {
   notice("预处理任务已启动，可随时暂停。");
 });
 $("recaption").onclick = task(async () => {
-  if (
-    !confirm(
-      "重新识别全部未归档图片会再次调用图片理解模型，并更新已有描述、标签和用途。继续吗？",
-    )
-  )
-    return;
-  await action({ action: "prepare", forceCaption: true });
-  notice("重新识别任务已启动。");
+  if (settingsDirty) throw Error("请先保存模型设置。");
+  const { captionIds } = await api("/action", {action:"indexGaps"});
+  if (!Array.isArray(captionIds)) throw Error("请更新图库插件并刷新页面。");
+  if (!captionIds.length) return notice("未归档图片都有描述，无需识别。");
+  if (!confirm("仅将 " + captionIds.length + " 张缺少说明的图片提交给当前识图服务，并为它们建立索引。已有描述和已整理的标签、用途会保留。继续吗？")) return;
+  await action({ action:"prepare", ids:captionIds, revision:settingsRevision });
+  notice("已启动缺失描述补全任务。");
 });
 $("searchForm").onsubmit = task(async () => {
   if (bulkBusy) return;

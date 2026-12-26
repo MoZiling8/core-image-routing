@@ -4,7 +4,7 @@
  */
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Channels } from "../core/channels.ts";
@@ -51,9 +51,10 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
     describe: async (id: string): Promise<string> => "auxiliary details for " + id,
     toolMedia: [] as ToolContentPart[],
   };
+  const extra = new Map<string,any>();
   const tools = {
-    list: () => [{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
-    call: async () => { effects++; return { ok: true, result: "written" }; },
+    list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
+    call: async (name:string) => { effects++; return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
   };
   const llm = { chat: async ({ messages }: any) => {
@@ -70,7 +71,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   });
   await memory.saveSessionMeta("shared", {});
   await handle.bind("direct:friend", "shared");
-  return { memory, handle, requests, sends, descriptions, behavior, diagnostics, effects: () => effects };
+  return { root, extra, memory, handle, requests, sends, descriptions, behavior, diagnostics, effects: () => effects };
 }
 
 const check = "请全面自查一下";
@@ -101,3 +102,48 @@ for(const [title,question,replies,calls,effects,expected] of [
  assert.ok(f.sends[0].includes(expected),f.sends[0]);
  assert.ok(!f.sends.includes(promise)); if(title==="table")assert.equal(f.sends[0],"状态 视觉可用");
 });
+
+for (const mode of ["idle","disabled","stale","restarted","missing","failed","recovered","online","remote","queryFailure","optional","ordinary"]) {
+  test("diagnosis "+mode, async t=>{
+    const f = await fixture(t);
+    const at = (seconds:number) => new Date(Date.now()-seconds*1000);
+    const clock = (seconds:number) => at(seconds).toLocaleDateString("en-CA")+" "+at(seconds).toTimeString().slice(0,8);
+    const logs=join(f.root,"logs");
+    for(const dir of ["logs","config","plugins/studio/data"])await mkdir(join(f.root,dir),{recursive:true});
+    const disabled=mode==="disabled"?["ear","voice/sing"]:[];
+    await writeFile(join(f.root,"config/plugins.json"),JSON.stringify({disabled}));
+    await writeFile(join(f.root,"plugins/studio/data/config.json"),JSON.stringify({backends:{comfy:{enabled:true,baseUrl:mode==="remote"?"https://unused.invalid":"http://127.0.0.1:8188"}}}));
+    const delay=mode==="stale"?26000:0;
+    if(mode!=="missing")await writeFile(join(logs,"gpu-idle.log"),[
+      clock(delay+75)+" idle -> stopped ComfyUI listener 123",
+      clock(delay+50)+" comfy offline, waiting",
+      "NEVER_SEND_LOG_TEXT",mode==="restarted"?clock(20)+" comfy online":""
+    ].join("\n"));
+    await writeFile(join(logs,"whalelife-"+new Date().toLocaleDateString("en-CA")+".log"),[
+      at(180).toISOString()+' [INFO] WhaleLife 启动',
+      at(90).toISOString()+' [ERROR] 插件失败 {"id":"ear","message":"NEVER_SEND_LOG_TEXT"}',
+      ["failed","disabled"].includes(mode)?"":at(10).toISOString()+' [INFO] 插件加载 {"id":"ear"}'
+    ].join("\n"));
+    f.extra.set("studio_status",{ok:mode!=="queryFailure",result:"· comfy："+(mode==="online"?"在线":"离线")});
+    f.extra.set("bilibili_status",{ok:true,result:{danmakuEnabled:false}});
+    f.extra.set("voice_status",{ok:true,result:{status:"stopped"}});
+    f.behavior.model=async n=>mode==="ordinary"?answer("早呀"):n===1?invoke(n,"studio_status"):
+      n===2?invoke(n,"bilibili_status"):n===3?invoke(n,"voice_status"):answer("显卡崩溃！需要重装！全部故障！");
+    await f.handle.receive(incoming("one",mode==="ordinary"?"早上好":check));
+    assert.equal(f.sends.length,1);
+    const reply=f.sends[0];
+    assert.doesNotMatch(JSON.stringify(f.requests)+reply,/NEVER_SEND_LOG_TEXT/);
+    if(mode==="ordinary"){assert.equal(reply,"早呀");assert.doesNotMatch(JSON.stringify(f.requests),/本机过滤后的记录/);return;}
+    assert.match(JSON.stringify(f.requests[0]),/本机过滤后的记录/);
+    assert.doesNotMatch(reply,/崩溃|重装|全部故障/);
+    assert.match(reply,/弹幕未启用/);
+    if(mode==="disabled"){assert.match(reply,/麦克风、唱歌/);assert.doesNotMatch(reply,/近期日志有插件失败/);}
+    if(mode==="failed")assert.match(reply,/失败记录.*麦克风/);
+    if(mode==="recovered")assert.doesNotMatch(reply,/近期日志有插件失败/);
+    if(mode==="online")assert.match(reply,/当前在线/);
+    if(mode==="queryFailure")assert.match(reply,/画室查询失败/);
+    if(["stale","restarted","missing","remote"].includes(mode))assert.match(reply,/原因待核实/);
+    if(["stale","restarted","missing","remote","queryFailure","online"].includes(mode))assert.doesNotMatch(reply,/因空闲关闭/);
+    else assert.match(reply,/因空闲关闭/);
+  });
+}

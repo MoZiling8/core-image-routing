@@ -2,6 +2,9 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
  */
+import { lstat, open, realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
+
 import { persona, personaIdentity } from "./persona.ts";
 import { conversationRows } from "./channel-history.ts";
 import { channelFailureReason } from "./channel-errors.ts";
@@ -737,8 +740,14 @@ export class Sessions {
       const selfCheck = privateLookup && /自查|自检|体检/.test(text);
       const canInspect = (name: string) =>
         /^(?:(?:vision|voice|surf|search|bilibili|studio|gallery|ear|qq|system|computer|autonomy|memory|ledger|image|draw)_status|inspect_execution|gallery_list)$/.test(name);
+      let diagnosticStopped = false;
+      const probes = new Map<string, any>();
+      const evidence = selfCheck && session.permission !== "off" ? await checkEvidence(this.root) : undefined;
+      if (evidence) await execution?.write("diagnostic_evidence", { source: "local", logSeen: evidence.logSeen,
+        configured: evidence.configured, idle: evidence.idle, disabledCount: evidence.disabled.length, failedCount: evidence.failed.length });
       if (selfCheck) messages.push({role: "user", content:
-        "【本轮执行提示】请仅按本次来信做只读自查，优先实际调用可用的各模块状态工具。不要更改配置、发送额外消息或重复检查同一项。只依据本轮工具实际返回的证据，用一段不超过240字的纯文字说明检查范围、已证实异常和无法核实之处。禁用表格、列表和重复结论。状态查询不能证明实际功能成功。可选项未启用、独立组件数量为零不代表故障，不能凭此推断故障原因。"});
+        "【本轮执行提示】请仅按本次来信做只读自查，优先查看 studio_status、vision_status、voice_status、bilibili_status、surf_status、search_status 等实际可用的状态接口，不要列出私人内容。优先实际调用可用的各模块状态工具。不要更改配置、发送额外消息或重复检查同一项。只依据本轮工具实际返回的证据，用一段不超过240字的纯文字说明检查范围、已证实异常和无法核实之处。禁用表格、列表和重复结论。状态查询不能证明实际功能成功。可选项未启用、独立组件数量为零不代表故障，不能凭此推断故障原因。" +
+          (evidence ? "本机过滤后的记录（时间为本地时间，必须与当前状态核对）" + JSON.stringify(evidence) : "")});
       let corrected = false, businessRequested = false, acknowledged = false;
       const recoveryCalls = new Set<string>();
       let recoveryRounds = 0;
@@ -840,7 +849,7 @@ export class Sessions {
             return false;
           });
           if (blocked || ((corrected || selfCheck) && ++recoveryRounds > 12)) {
-            await execution?.write("promise_stop", { round: turn.round });
+            diagnosticStopped = true; await execution?.write("promise_stop", { round: turn.round });
             reply = { ...reply, toolCalls: [], text: "检查已停止，未能完成全部核实。我没有重复执行。"};
           } else if (reply.toolCalls.some((c: any) => c.name !== "qq_acknowledge")) businessRequested = true;
         }
@@ -852,7 +861,7 @@ export class Sessions {
               corrected = retryPromise = true;
               await execution?.write("promise_retry", { round: turn.round });
             } else {
-              await execution?.write("promise_stop", { round: turn.round });
+              diagnosticStopped = true; await execution?.write("promise_stop", { round: turn.round });
               reply = { ...reply, text: "这次没能启动实际查询，没有可核实的结果。已停止重试。" };
             }
           }
@@ -948,6 +957,7 @@ export class Sessions {
           }
           if (!superseded && !result.ok && ["remember_fact", "edit_facts"].includes(call.name))
             memoryWriteRejected = true;
+          if (evidence && !superseded && call.name !== "qq_acknowledge") probes.set(call.name, result);
           const media = tools.multimodal?.(result);
           const storedResult = tools.stored?.(result) ?? (turn.transient ? { ok: result.ok, result: null, transient: true } : result);
           if (channelPictures.length && (echoesPictures(JSON.stringify(storedResult)) ||
@@ -997,6 +1007,15 @@ export class Sessions {
         }
       }
       if (selfCheck && final) {
+        if (evidence && !diagnosticStopped &&
+            (evidence.configured || evidence.logSeen || evidence.idle || probes.has("studio_status") || /故障|崩溃|异常|损坏|缺失|重装|闪退|宕机|挂了|全绿/.test(final))) {
+          // Refresh after tool calls. A model response must not override more recent evidence.
+          const latest = await checkEvidence(this.root);
+          signal.throwIfAborted();
+          const report = checkReport(latest, probes);
+          final = report || "缺少有效的日志和状态回执，暂时无法确认故障。";
+          await execution?.write("diagnostic_report", { probes: probes.size, idle: latest.idle, failedCount: latest.failed.length });
+        }
         // QQ can split every newline into a separate send, including table borders.
         const lines = final.split(/\r?\n/).map(line => line.trim()).filter(line =>
           line && !/^\|?[\s:|-]+\|?$/.test(line));
@@ -1051,4 +1070,124 @@ export class Sessions {
     return diagnostics?.enabled ? diagnostics.run({ execution_id: execution?.id ?? randomUUID(), session_id: id,
       purpose: "chat", relation_verified: true, ...(route?.origin?.plugin ? { plugin_id: route.origin.plugin } : {}) }, observed) : observed();
   }
+}
+
+// Fixed local sources only. Never copy log lines, settings, paths or tool text
+// into a report. Missing, old and conflicting evidence means "unknown".
+const checkModules = new Map(Object.entries({
+  ear: "麦克风", games: "游戏", "qq/group": "群聊", "qq/qzone": "空间",
+  "studio/video": "视频生成", "voice-gsv": "GSV语音", "voice/sing": "唱歌",
+  vision: "视觉", voice: "语音", surf: "浏览器", "surf/bilibili": "B站",
+  studio: "画室", "studio/image": "绘图", "search-engine": "搜索", gallery: "图库",
+  qq: "QQ", autonomy: "自主任务", ledger: "账本", computer: "电脑操作",
+}));
+async function checkFile(root: string, relative: string, tail = false) {
+  try {
+    const file = resolve(root, relative);
+    const info = await lstat(file);
+    const max = tail ? 262144 : 65536;
+    if (!info.isFile() || info.nlink !== 1 || (!tail && info.size > max) ||
+        await realpath(file) !== join(await realpath(root), relative)) return;
+    const fd = await open(file, "r");
+    try {
+      const offset = Math.max(0, info.size - max);
+      const buf = Buffer.alloc(info.size - offset);
+      const {bytesRead} = await fd.read(buf, 0, buf.length, offset);
+      const raw = buf.toString("utf8", 0, bytesRead).replace(/^\uFEFF/, "");
+      if (offset && !raw.includes("\n")) return;
+      return offset ? raw.slice(raw.indexOf("\n") + 1) : raw;
+    } finally { await fd.close(); }
+  } catch { return; }
+}
+
+async function checkEvidence(root: string) {
+  const now = new Date();
+  const [gpu, hostLog, config, studio] = await Promise.all([
+    checkFile(root, "logs/gpu-idle.log", true),
+    checkFile(root, "logs/whalelife-" + now.toLocaleDateString("en-CA") + ".log", true),
+    checkFile(root, "config/plugins.json"),
+    checkFile(root, "plugins/studio/data/config.json"),
+  ]);
+  const disabled = new Set<string>(), failed = new Map<string, string>();
+  let local = false, configured = false, idle = "", stop = 0, logSeen = false;
+  try {
+    const list = JSON.parse(config || "{}").disabled;
+    if (Array.isArray(list) && list.every(x => typeof x === "string")) {
+      configured = true;
+      for (const id of list) if (checkModules.has(id)) disabled.add(id);
+    }
+  } catch {}
+  try {
+    const b = JSON.parse(studio || "{}").backends?.comfy;
+    local = b?.enabled === true && /^http:\/\/(?:localhost|127\.0\.0\.1):8188\/?$/.test(b.baseUrl);
+  } catch {}
+  if (local) for (const line of (gpu ?? "").split(/\r?\n/)) {
+    const hit = /^(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) (.+)$/.exec(line);
+    if (!hit) continue;
+    const time = Date.parse(hit[1] + "T" + hit[2]);
+    const age = now.getTime() - time;
+    if (!(age >= 0 && age <= 6 * 3600000)) continue;
+    if (/^idle -> stopped ComfyUI listener \d+$/.test(hit[3])) {
+      stop = time; idle = "";
+    } else if (hit[3] === "comfy offline, waiting" && stop && time >= stop && time - stop <= 120000) {
+      idle = new Date(stop).toTimeString().slice(0, 8);
+    } else if (/comfy|watch started/i.test(hit[3])) { stop = 0; idle = ""; }
+  }
+  for (const line of (hostLog ?? "").split(/\r?\n/)) {
+    const m = /^(\S+) \[(?:INFO|ERROR|WARN)\] (.+)$/.exec(line);
+    if (!m) continue;
+    const time = Date.parse(m[1]), age = now.getTime() - time;
+    if (!(age >= 0 && age < 24 * 3600000)) continue;
+    logSeen = true;
+    if (m[2] === "WhaleLife 启动") failed.clear();
+    const evt = /^(插件加载失败|插件失败|插件加载) \{"id":"([a-z0-9_/-]+)"/.exec(m[2]);
+    if (!evt || !checkModules.has(evt[2])) continue;
+    if (evt[1] === "插件加载") failed.delete(evt[2]);
+    else failed.set(evt[2], new Date(time).toTimeString().slice(0, 8));
+  }
+  for (const id of failed.keys()) if (disabled.has(id) || disabled.has(id.split("/")[0])) failed.delete(id);
+  return { idle, configured, logSeen, disabled: [...disabled].map(k => checkModules.get(k)!),
+    failed: [...failed].map(([k,t]) => checkModules.get(k) + " " + t) };
+}
+
+function checkReport(e: Awaited<ReturnType<typeof checkEvidence>>, probes: Map<string, any>) {
+  const checked = new Set<string>(), pending = new Set<string>(), details: string[] = [];
+  const off = new Set(e.disabled);
+  const tools: Record<string,string> = {studio_status:"画室", voice_status:"语音", vision_status:"视觉",
+    bilibili_status:"B站", search_status:"搜索", surf_status:"浏览器", gallery_list:"图库",
+    gallery_status:"图库", ear_status:"麦克风", qq_status:"QQ", autonomy_status:"自主任务",
+    computer_status:"电脑操作", ledger_status:"账本", image_status:"绘图", draw_status:"绘图"};
+  for (const [name, result] of probes) {
+    if (!Object.hasOwn(tools, name)) continue;
+    const label = tools[name], v = result?.result;
+    if (off.has(label)) continue;
+    if (!result?.ok || v == null || v.ok === false) { pending.add(label + "查询失败"); continue; }
+    checked.add(label);
+    if (v.enabled === false) { off.add(label); continue; }
+    if (v.danmakuEnabled === false) off.add("弹幕");
+    if (v.screen?.enabled === false) off.add("看屏");
+    if (v.loggedIn === false) pending.add(label + "未登录");
+    if (v.configValid === false) pending.add(label + "配置校验未通过");
+    else if (v.ready === false) pending.add(label + "未就绪");
+    if (name === "voice_status" && v.status === "stopped") details.push("语音引擎当前未运行，原因未核实");
+    if (name === "studio_status" && typeof v === "string") {
+      const state = /^· comfy[：:]\s*(未启用|在线|离线)/m.exec(v)?.[1];
+      if (state === "未启用") off.add("ComfyUI");
+      else if (state === "在线") details.push("ComfyUI 当前在线");
+      else if (state === "离线") details.push(e.idle ?
+        "显存守护日志显示 " + e.idle + " 因空闲关闭 ComfyUI，当前离线与记录相符" :
+        "ComfyUI 当前离线，缺少对应的空闲关闭证据，原因待核实");
+      else pending.add("ComfyUI 状态不明");
+    }
+  }
+  if (!checked.size && !pending.size && !e.failed.length && !off.size) return "";
+  const parts = [checked.size ? "本轮查询了" + [...checked].join("、") : "本轮未取得模块状态"];
+  if (e.failed.length) parts.push("近期日志有插件失败记录，尚未看到重新加载：" + e.failed.join("、"));
+  else parts.push(e.logSeen ? "近期主日志未见未恢复的插件加载或运行失败" : "主日志证据不足");
+  parts.push(...details);
+  if (pending.size) parts.push("待核实：" + [...pending].join("、"));
+  if (off.size) parts.push([...off].join("、") + "未启用，不计为故障");
+  if (!e.configured) parts.push("插件开关清单未核实");
+  parts.push("以上仅为状态检查，未实测全部功能");
+  return parts.join("。") + "。";
 }

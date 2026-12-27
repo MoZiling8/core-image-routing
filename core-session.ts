@@ -755,26 +755,35 @@ export class Sessions {
       const privateVoice = channelId === "qq" && !!route?.messageId && !!route.sender &&
         source.peer === "direct:" + route.sender && !transient && !task && !isolated && !literalExample && !channelPictures.length;
       // Literal, self-addressed speech commands only. No model-supplied recipient or online fallback.
-      const localSpeechOnly = privateVoice && /(?:用|走|仅限|切到)\s*(?:本机|本地|Breeze)|(?:不要|禁止|不许|别|不)\s*(?:联网|上云|用\s*Edge)/i.test(text.replace(/“[^”]*”/g,""));
-      const say = privateVoice && /^\d+$/.test(route.sender!) && session.permission !== "off" &&
+      const intent = text.replace(/“[^”]*”|"[^"]*"|「[^」]*」/g,"").trim();
+      const voiceRequest = channelId === "qq" && /语音|朗读|念出来/.test(intent);
+      const localSpeechOnly = voiceRequest && /(?:用|走|仅限|切到|在|仅|只|限)\s*(?:本机|本地|Breeze)|(?:本机|本地|Breeze)\s*(?:合成|生成|语音|朗读)|(?:不要|禁止|不许|别|不)\s*(?:联网|上云|用\s*Edge|发到网上|上传|走云端)/i.test(intent);
+      const blockedSpeech = voiceRequest && !task && /提醒|定时|预约|明[早晚天日]|后天|下[周月]|星期|周[一二三四五六日天]|(?:早上|上午|中午|下午|晚上|凌晨|今早|今晚|夜间)(?!好|安)|(?:\d{1,2}|[一二三四五六七八九十两]+)[点时]|[0-9][:：]\d\d|[秒分时天周刻钟]之?后|稍后|待会|一会[儿再后]|等我|等到|以后|如果|假如|取消|停止|(?:不[要用必许]?|别|禁止)(?:再|现在|给我|给我再|用|给我用)*发?(?:一?条)?语音|群里|群聊|发群|到群|给群|转发|给他|给她|给别人|发给(?!我)/.test(intent);
+      const noCaption = /(?:不要|不用|不必|无需|别|不|禁止)\s*(?:再|额外|另外|同时)?(?:附加|附带|加|附|发|带|回复|打)?(?:任何)?(?:文字|文本|说明|解释|打字)(?:说明|解释)?/g;
+      const clean = intent.replace(noCaption,"");
+      const command = text.trim().replace(/“[^”]*”|"[^"]*"|「[^」]*」|[^“"「]+/g, part =>
+        /^[“"「]/.test(part) ? part : part.replace(noCaption,"").replace(/(?:只|仅)(?:在|用|走)?(?:本地|本机|Breeze)(?:合成|生成|朗读)?|(?:禁止|不要|不许|别|不)(?:联网|上云|发到网上|上传)/gi,"")).replace(/[，, ]+[。！! ]*$/,"");
+      const literalSpeech = privateVoice && !blockedSpeech && /^\d+$/.test(route.sender!) && session.permission !== "off" &&
         offeredNames.has("qq_say") && tools.entries?.get("qq_say")?.origin?.plugin === "voice/speak"
-        ? /^(?:请|麻烦你)?(?:直接)?(?:用\s*(Edge|本地|Breeze)\s*)?(?:给我)?发(?:一条|个)?(?:QQ)?语音[，,:： ]*说[：: ]*“([^“”\r\n]{1,400})”[。！! ]*(?:只发一次[。！!]?)?$/i.exec(text.trim()) : null;
-      const speechOnly = privateVoice && /语音/.test(text) &&
-        !/文字|文本|打字|另外|然后|并且|顺便|再帮|再发|解释|说明|提醒|定时|明天|分钟后|同时|还要|[?？]|自查|查一下/.test(text.replace(/“[^”]*”/g,""));
+        ? /^(?:请|麻烦你)?(?:直接)?(?:用\s*(Edge|本地|本机|Breeze)\s*)?(?:给我)?发(?:一条|条|个)?(?:QQ)?语音[，,:： ]*说[：: ]*(“[^“”\r\n]{1,400}”|"[^"\r\n]{1,400}"|「[^」\r\n]{1,400}」|[^“”"「」，,。！!？?；;\r\n]{1,160})[。！! ]*(?:只发一次[。！!]?)?$/i.exec(command) : null;
+      const speechOnly = privateVoice && !blockedSpeech && /语音/.test(intent) &&
+        !/文字|文本|打字|另外|然后|并且|顺便|再帮|再发|再告诉|再说|解释|说明|同时|还要|[?？]|自查|查一下/.test(clean);
+      const say = speechOnly && literalSpeech && !/^(?:一句话|句话|点什么|点啥|几句|几句话)$/.test(literalSpeech[2]) ? literalSpeech : null;
+      const attemptedSpeech = new Set<string>();
       function deliveredVoice(r: any) {
         const v = r?.result;
         return r?.ok === true && v?.confirmed === true && !v.duplicate && v.status === "sent" && v.sessionId === id &&
           String(v.userId) === route?.sender && v.parts?.length === 1 && v.parts[0]?.type === "voice" && v.parts[0]?.state === "sent";
       }
-      const composeVoice = !say && speechOnly && !!route?.sender && /^\d+$/.test(route.sender) &&
+      const composeVoice = !say && !localSpeechOnly && speechOnly && !!route?.sender && /^\d+$/.test(route.sender) &&
         !selfCheck && !privateLookup && session.permission !== "off" && offeredNames.has("qq_say") &&
         tools.entries?.get("qq_say")?.origin?.plugin === "voice/speak" &&
-        !/别|不[要用必]|禁止|如果|假如|取消|停止|稍后|以后|转发|给他|给她|给别人|示例|翻译|[Ee][Dd][Gg][Ee]|晓晓|查询|查看|执行|打开|设置|搜索|画图|再帮|再给|以及/.test(text) &&
+        !/别|不[要用必]|禁止|如果|假如|取消|停止|稍后|以后|转发|给他|给她|给别人|示例|翻译|[Ee][Dd][Gg][Ee]|晓晓|查询|查看|执行|打开|设置|搜索|画图|再帮|再给|以及/.test(clean) &&
         /^(?:[\u4e00-\u9fff]{1,4}[，,]\s*)?(?:请|麻烦你)?(?:现在|直接)?(?:给我发|发给我|发|来)(?:一条|条|一段|段|个|一段短)?(?:QQ)?语音(?:说|聊|讲|读|打|问|吧|呀|啊|嘛|[，,。！! ]|$).{0,80}$/i.test(text.trim());
       const sendSpeech = async (script: string) => {
           const args = {userId:route!.sender!, text:script,
             actionId:"voice-" + createHash("sha256").update(JSON.stringify([id,route!.sender,route!.messageId])).digest("hex").slice(0,32),
-            ...(say?.[1]?.toLowerCase()==="edge" ? {voice:"edge:zh-CN-XiaoxiaoNeural"} : {})};
+            ...(!localSpeechOnly && say?.[1]?.toLowerCase()==="edge" ? {voice:"edge:zh-CN-XiaoxiaoNeural"} : {})};
           const callId = randomUUID();
           const r = await tools.call("qq_say", args, { ...session, explicitSpeech: localSpeechOnly ? "本地" : say?.[1]?.toLowerCase() }, callId, turn);
           const sent = deliveredVoice(r);
@@ -812,8 +821,12 @@ export class Sessions {
             "本轮内容或工具结果超出模型上下文预算，请减少输入或切换更大上下文模型",
           );
         }
-        if (round === 0 && say && say[2].trim() && !supplemented && !input?.hasPending()) {
-          if (await sendSpeech(say[2].trim())) break;
+        if (round === 0 && privateVoice && localSpeechOnly && (!say || !speechOnly) && !supplemented && (!input || input.tryFinish())) {
+          final = "未发送。请单独指定本地朗读内容，例如「用本地给我发语音说“你好”」。";
+          break;
+        }
+        if (round === 0 && say && speechOnly && say[2].trim() && !supplemented && !input?.hasPending()) {
+          if (await sendSpeech(say[2].replace(/^[“"「]|[”"」]$/g,"").trim())) break;
           continue;
         }
         const modelStarted = Date.now();
@@ -919,7 +932,7 @@ export class Sessions {
         requestSignal.throwIfAborted();
         if (composeVoice && round === 0 && !supplemented && !input?.hasPending()) {
           const script = String(reply.text || "").replace(/^\s*\[QQ\s*语音\]\s*/i, "").trim();
-          if (!reply.toolCalls.length && script && script.length <= 400 && !/[<>]|已发[送出]|无法发送|不能发送/.test(script)) {
+          if (!reply.toolCalls.length && script && script.length <= 400 && !/[<>]|已发[送出]|(?:无法|不能|没法|不支持|没办法|未能).{0,8}(?:发|语音)|到时提醒|已安排/.test(script)) {
             if (await sendSpeech(script)) break;
             continue;
           }
@@ -937,13 +950,13 @@ export class Sessions {
             input.notifyReset();
             continue;
           }
-          final = reply.text;
+          final = speechOnly && /^\s*\[QQ\s*语音\]/i.test(reply.text ?? "") ? "未收到语音发送回执。" : reply.text;
           if (typeof final !== "string" || !final.trim())
             throw new EmptyModelResponseError(reply.finish_reason,
               typeof reply.reasoning_content === "string" && !!reply.reasoning_content.trim());
           if (stream) {
-            final = stream.finish(reply.text, offeredNames);
-            if (final !== reply.text) {
+            final = stream.finish(final, offeredNames);
+            if (final !== reply.text && final !== "未收到语音发送回执。") {
               if (!transient && !turn.transient) originalProtocolReply = reply.text;
               logger.warn("模型在正文中返回了工具调用标记", { session: id, round: turn.round });
             }
@@ -989,6 +1002,15 @@ export class Sessions {
               throw Error("工具不在本次隔离任务允许的范围内，或已被停用/重载");
             if (call.name === "qq_say" && /^edge:/i.test(String(JSON.parse(call.arguments).voice)))
               throw Error("联网语音须由本人明确指定，例如：用 Edge 给我发语音说“你好”。");
+            if (call.name === "qq_say" && channelId === "qq") {
+              if (blockedSpeech) throw Error("等待、定时、取消或转发请求不可立即发语音。");
+              const a = JSON.parse(call.arguments);
+              if (privateVoice && voiceRequest && a.userId != null && String(a.userId) !== route!.sender)
+                throw Error("当前私聊语音不能转给其他人。");
+              const key = JSON.stringify([String(a.userId ?? route?.sender),String(a.text ?? "").trim().normalize("NFC")]);
+              if (attemptedSpeech.has(key)) throw Error("这段语音已尝试投递，不要重发。");
+              attemptedSpeech.add(key);
+            }
             executedToolIds.add(call.id);
             const runTool = () => tools.call(
               call.name,
@@ -1012,7 +1034,7 @@ export class Sessions {
           if (!superseded && !result.ok && ["remember_fact", "edit_facts"].includes(call.name))
             memoryWriteRejected = true;
           if (evidence && !superseded && call.name !== "qq_acknowledge") probes.set(call.name, result);
-          if (speechOnly && !supplemented && !superseded && reply.toolCalls.length === 1 &&
+          if (speechOnly && !supplemented && !superseded && reply.toolCalls.every((c:{name:string})=>c.name==="qq_say") &&
               call.name === "qq_say" && toolOrigin?.plugin === "voice/speak" && deliveredVoice(result))
             spoken = "语音内容记录：" + String((result.result as any).text || "已发送");
           const media = tools.multimodal?.(result);

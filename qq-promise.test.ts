@@ -169,7 +169,7 @@ for (const [kind,question,expected] of [
   const r=await f.handle.receive(msg);
   assert.equal(r.status,"sent");assert.equal(f.sends.length,expected);
   assert.equal(f.requests.length,fast?0:expected+1);
-  await f.handle.receive(msg);assert.equal(f.effects(),1);
+  await f.handle.receive(msg);assert.equal(f.effects(),kind==="timer"?0:1);
 });
 
 test("natural speech records a real delivery, not a model label",async t=>{
@@ -180,4 +180,24 @@ test("natural speech records a real delivery, not a model label",async t=>{
   const r=await f.handle.receive({...incoming("say","给我发条语音打个招呼"),peer:"direct:123456",sender:"123456"});
   assert.equal(r.status,"sent");assert.equal(f.effects(),1);assert.equal(f.sends.length,0);
   assert.equal(f.requests.length,1);
+});
+
+for (const [question,count] of [
+  ["晚上八点，给我发条语音说晚安",0],["下周一，给我发语音说早安",0],["给我发条语音，但先等我通知",0],
+  ["不要给我发语音",0],["给我发条语音说早安，发到群里",0],["给我发条语音说早安，十分钟后再叫我",0],
+  ["给我发条语音说早上好，只在本地合成，不要附加文字",1],["给我发条语音说你好，不发文字",1],["用语音说一遍早安",1],
+] as const) test("voice guard "+question,async t=>{
+  const f=await fixture(t);await f.handle.bind("direct:123456","shared");
+  f.extra.set("qq_say",{ok:true,result:{sessionId:"shared",userId:"123456",status:"sent",confirmed:true,parts:[{type:"voice",state:"sent"}]}});
+  f.behavior.model=async n=>n===1?{text:"",toolCalls:["1","2"].map(id=>({id,name:"qq_say",arguments:JSON.stringify({text:"早安",userId:"123456",actionId:"id"+id})}))}:answer("收到");
+  await f.handle.receive({...incoming("say",question),peer:"direct:123456",sender:"123456"});
+  assert.equal(f.effects(),count);assert.equal(f.sends.length,1-count);
+  if(question.includes("本地"))assert.equal(f.requests.length,0);
+});
+
+test("no fake voice label without a receipt",async t=>{
+  const f=await fixture(t);await f.handle.bind("direct:123456","shared");
+  f.behavior.model=async ()=>answer("[QQ 语音] 早安");
+  await f.handle.receive({...incoming("say","用语音说早安"),peer:"direct:123456",sender:"123456"});
+  assert.equal(f.effects(),0);assert.deepEqual(f.sends,["未收到语音发送回执。"]);
 });

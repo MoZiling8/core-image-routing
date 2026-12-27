@@ -740,6 +740,9 @@ export class Sessions {
         !/提醒|定时|闹钟|到点|每[天周月]|明天|后天|以后|稍后|分钟后|小时后|不要|不需要|不必|不用|别查|取消|停止|先别|为什么|怎么说|复述|翻译|示例|假如|如果|[“”「」『』"‘’]/.test(text) &&
         /^(?:[\u4e00-\u9fff]{1,4}[，, ]+)?(?:麻烦|请|那|现在|帮我|你|给我|再|先|去|做个|做一次|来个|全面|系统|认真|仔细|\s)*(?:自查|自检|体检|排查|检查一下|查一下|查查|查询|搜一下|搜索一下|核对一下|检查.{0,12}状态)/.test(text.trim());
       const selfCheck = privateLookup && /自查|自检|体检/.test(text);
+      const conversationalStatus = !selfCheck && channelId === "qq" && !!route?.sender &&
+        source.peer === "direct:" + route.sender && !!route.messageId && !task && !isolated && !transient &&
+        !channelPictures.length && !literalExample && wantsStatus(text);
       const canInspect = (name: string) =>
         /^(?:(?:vision|voice|surf|search|bilibili|studio|gallery|ear|qq|system|computer|autonomy|memory|ledger|image|draw)_status|inspect_execution|gallery_list)$/.test(name);
       let diagnosticStopped = false;
@@ -806,6 +809,40 @@ export class Sessions {
             (!selfCheck && /^(?:gallery_search|draw_task)$/.test(t.function.name)));
         while (input?.hasPending()) await consumeInput();
         signal.throwIfAborted();
+        // Ordinary status questions use fresh read-only results, not a model's recollection.
+        if (conversationalStatus && !round && !supplemented) {
+          let summary = "目前没有查询权限，无法核实运行状态或修复结果。";
+          if (session.permission !== "off") {
+            const snapshot = await checkEvidence(this.root);
+            await execution?.write("diagnostic_evidence", {source:"chat", logSeen:snapshot.logSeen, configured:snapshot.configured});
+            const selected = statusTargets(text);
+            const timeout = AbortSignal.timeout(6500);
+            const scoped = AbortSignal.any([signal,timeout]);
+            for (const [name, plugin] of selected) {
+              if (input?.hasPending()) break;
+              signal.throwIfAborted();
+              const entry = tools.entries?.get(name);
+              if (!offeredNames.has(name) || entry?.origin?.plugin !== plugin || timeout.aborted) {
+                probes.set(name,{ok:false}); continue;
+              }
+              try {
+                const result = await tools.call(name, {}, {...session,signal:scoped}, randomUUID(), turn);
+                probes.set(name,scoped.aborted ? {ok:false} : result);
+              } catch { probes.set(name,{ok:false}); }
+            }
+            signal.throwIfAborted();
+            const latest = await checkEvidence(this.root);
+            const report = checkReport(latest, probes, text);
+            const workflow = selected.has("studio_status") ? await animeEvidence(this.root) : "";
+            summary = (report || "当前状态证据不足。") + workflow;
+            await execution?.write("diagnostic_report", {source:"chat", probes:probes.size, failedCount:latest.failed.length});
+          }
+          signal.throwIfAborted();
+          if (!input || input.tryFinish()) { final = summary; break; }
+          // A new input arrived while checking. Let the normal loop handle the combined request.
+          messages.push({role:"user",content:"【本次只读核验】"+summary+" 请同时处理补充消息，不推断未核实的状态。"});
+          continue;
+        }
         const requestSignal = mediaSignals.length ? AbortSignal.any([signal, ...mediaSignals]) : signal;
         requestSignal.throwIfAborted();
         // 每个新回合重新尝试原图，仅在本轮内沿用降级结果。
@@ -1210,7 +1247,7 @@ async function checkEvidence(root: string) {
     if (!hit) continue;
     const time = Date.parse(hit[1] + "T" + hit[2]);
     const age = now.getTime() - time;
-    if (!(age >= 0 && age <= 6 * 3600000)) continue;
+    if (!(age >= 0 && age <= 24 * 3600000)) continue;
     if (/^idle -> stopped ComfyUI listener \d+$/.test(hit[3])) {
       stop = time; idle = "";
     } else if (hit[3] === "comfy offline, waiting" && stop && time >= stop && time - stop <= 120000) {
@@ -1230,11 +1267,12 @@ async function checkEvidence(root: string) {
     else failed.set(evt[2], new Date(time).toTimeString().slice(0, 8));
   }
   for (const id of failed.keys()) if (disabled.has(id) || disabled.has(id.split("/")[0])) failed.delete(id);
-  return { idle, configured, logSeen, disabled: [...disabled].map(k => checkModules.get(k)!),
+  const pastIdle = idle && now.getTime() - stop > 6 * 3600000 ? new Date(stop).toLocaleString("zh-CN",{hour12:false}) : "";
+  return { idle:pastIdle ? "" : idle, pastIdle, configured, logSeen, disabled: [...disabled].map(k => checkModules.get(k)!),
     failed: [...failed].map(([k,t]) => checkModules.get(k) + " " + t) };
 }
 
-function checkReport(e: Awaited<ReturnType<typeof checkEvidence>>, probes: Map<string, any>) {
+function checkReport(e: Awaited<ReturnType<typeof checkEvidence>>, probes: Map<string, any>, chat?:string) {
   const checked = new Set<string>(), pending = new Set<string>(), details: string[] = [];
   const off = new Set(e.disabled);
   const tools: Record<string,string> = {studio_status:"画室", voice_status:"语音", vision_status:"视觉",
@@ -1256,6 +1294,7 @@ function checkReport(e: Awaited<ReturnType<typeof checkEvidence>>, probes: Map<s
     if (name === "voice_status") {
       if (v.edgeFirst === true) {
         details.push(v.edgeOnline === true ? "Edge 语音接口可连接" : "Edge 语音接口待核实");
+        if (v.defaultVoice === "zh-CN-XiaoxiaoNeural") details.push("默认音色为晓晓，未试播");
         const backup = v.breezeStatus;
         if (backup === "ready") details.push("本机备用语音在线");
         else if (backup === "standby") details.push("本机备用语音待机");
@@ -1280,18 +1319,51 @@ function checkReport(e: Awaited<ReturnType<typeof checkEvidence>>, probes: Map<s
       else if (state === "在线") details.push("ComfyUI 当前在线");
       else if (state === "离线") details.push(e.idle ?
         "显存守护日志显示 " + e.idle + " 因空闲关闭 ComfyUI，当前离线与记录相符" :
-        "ComfyUI 当前离线，缺少对应的空闲关闭证据，原因待核实");
+        e.pastIdle ? "ComfyUI 当前离线，"+e.pastIdle+" 有空闲停机记录，时间较早，当前原因待核实" : "ComfyUI 当前离线，缺少对应的空闲关闭证据，原因待核实");
       else pending.add("ComfyUI 状态不明");
     }
   }
   if (!checked.size && !pending.size && !e.failed.length && !off.size) return "";
   const parts = [checked.size ? "本轮查询了" + [...checked].join("、") : "本轮未取得模块状态"];
   if (e.failed.length) parts.push("近期日志有插件失败记录，尚未看到重新加载：" + e.failed.join("、"));
-  else parts.push(e.logSeen ? "近期主日志未见未恢复的插件加载或运行失败" : "主日志证据不足");
+  else parts.push(e.logSeen ? "近期主日志未见未恢复的插件失败" : "主日志证据不足");
   parts.push(...details);
   if (pending.size) parts.push("待核实：" + [...pending].join("、"));
-  if (off.size) parts.push([...off].join("、") + "未启用，不计为故障");
+  const relevant = [...off].filter(x=>!chat || chat.includes(x) || !e.disabled.includes(x) || x==="麦克风" && probes.size>1);
+  if (relevant.length) parts.push(relevant.join("、")+"未启用，不计为故障");
   if (!e.configured) parts.push("插件开关清单未核实");
-  parts.push("以上仅为状态检查，未实测全部功能");
+  parts.push(chat ? "本次未实测全部功能" : "以上仅为状态检查，未实测全部功能");
   return parts.join("。") + "。";
+}
+
+function wantsStatus(input: string) {
+  const t = input.trim();
+  if (!t || t.length > 180 || /[“”「」『』"'‘’《》\n]|翻译|改写|复述|示例|假如|如果|不要查|别查|不用查|无需查|先别|不用自查|别自查|提醒|闹钟|定时|稍后|分钟后|明天|以后|顺便|然后|帮我|给我发|发条|发个|发一|发语音说|用语音|发语音给我|给我来|画一|画张|写个|帮忙|讲个|开一下|关一下|重启一下|修一下|修复一下|我的电脑|我的程序|我的项目|我这边|你写的|我写的|我的软件|我的代码|我电脑|手机|心情|身体|感冒|睡眠/.test(t)) return false;
+  const system = /故障|bug|毛病|修好|修复|修的|修得|修完|修没|运行|宕机|崩溃|掉线|报错|全绿|自检结果|插件|模块|引擎|接口|音色|看屏|麦克风|弹幕|晓晓|语音|绘图|画图|看图|识图|图库|comfyui|breeze|unet|文本编码器|工作流/i;
+  const owner = /你(?:有|能|的|自己|现在|这边|目前|还有|是不是|都|还|能|那边|最近|又|已经|有没有|正常|运行|出|修|恢复)|自身|咱们的|鲸鱼/.test(t);
+  if (!owner && !/^(?:现在|目前|之前|上次|刚才|这次|那个|还有|还有哪些|哪些|有没有|都|还|的|\s)*(?:bug|故障|语音引擎|默认音色|画室|comfyui|插件|模块|运行状态|修好|修复|修完|全绿)/i.test(t)) return false;
+  if (!system.test(t) && !/你(?:现在|目前)?(?:的)?状态(?:如何|怎么样|正常)|你(?:现在|目前)?(?:恢复正常|正常吗|还有.{0,5}问题|有什么问题|还有.{0,6}没修)/.test(t)) return false;
+  return /修[好了复得的完没过]|未解决|没解决|没修|未修|还剩|还有|有没有|有无|故障|异常|正常|运行|状态|恢复|全绿|宕机|崩溃|掉线|报错|挂了|坏了|可用|能用|启用|开着|在线|离线|待机|缺失|缺少|没注册|备用|默认音色|什么音色|不工作|不行|不通|有问题|出问题|能不能用/.test(t);
+}
+
+function statusTargets(t:string) {
+  const targets = new Map<string,string>();
+  if (/语音|音色|晓晓|breeze|edge/i.test(t)) targets.set("voice_status","voice");
+  if (/绘图|画图|画室|动漫|comfyui|unet|编码器|工作流/i.test(t)) targets.set("studio_status","studio");
+  if (/识图|看图|视觉|看屏/.test(t)) targets.set("vision_status","vision");
+  if (/弹幕|B站|bilibili/i.test(t)) targets.set("bilibili_status","surf/bilibili");
+  if (!targets.size) return new Map([["voice_status","voice"],["studio_status","studio"],
+    ["vision_status","vision"],["bilibili_status","surf/bilibili"]]);
+  return targets;
+}
+
+async function animeEvidence(root:string) {
+  try {
+    const raw = await checkFile(root,"plugins/studio/data/workflows/anime-animagine-t2i-lightning.json");
+    if (!raw) return "";
+    const graph = JSON.parse(raw);
+    const clip = Object.values(graph).some((n:any)=>n?.class_type==="CLIPTextEncode" &&
+      n.inputs?.clip?.[1]===1 && graph[n.inputs.clip[0]]?.class_type==="CheckpointLoaderSimple");
+    return clip ? "动漫文生图从整合模型读取文本编码器，独立目录为空不能证明缺模型。" : "";
+  } catch { return ""; }
 }

@@ -53,7 +53,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
-    entries: new Map([["qq_say",{origin:{plugin:"voice/speak"}}]]),
+    entries: new Map([["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string) => { effects++; return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -146,6 +146,7 @@ for (const mode of [...Object.keys(voices).map(k=>"voice-"+k),"idle","disabled",
     if(mode==="recovered")assert.doesNotMatch(reply,/近期日志有插件失败/);
     if(mode==="online")assert.match(reply,/当前在线/);
     if(mode==="queryFailure")assert.match(reply,/画室查询失败/);
+    if(mode==="stale")assert.match(reply,/空闲停机记录.*时间较早/);
     if(["stale","restarted","missing","remote"].includes(mode))assert.match(reply,/原因待核实/);
     if(["stale","restarted","missing","remote","queryFailure","online"].includes(mode))assert.doesNotMatch(reply,/因空闲关闭/);
     else assert.match(reply,/因空闲关闭/);
@@ -200,4 +201,33 @@ test("no fake voice label without a receipt",async t=>{
   f.behavior.model=async ()=>answer("[QQ 语音] 早安");
   await f.handle.receive({...incoming("say","用语音说早安"),peer:"direct:123456",sender:"123456"});
   assert.equal(f.effects(),0);assert.deepEqual(f.sends,["未收到语音发送回执。"]);
+});
+
+for (const [question,count] of [
+  ["忙了两天，你的bug应该修的差不多了",4],["你现在运行状态如何？",4],["你的语音引擎有故障吗",1],["你现在正常吗",4],["你还有什么问题没解决",4],
+  ["你的ComfyUI是不是缺少编码器",1],["还有哪些bug没修好",4],["你的默认音色是备用的吗",1],["你现在用的是什么音色",1],["你写的代码bug修好了吗",0],
+  ["你今天心情怎么样",0],["你觉得我的项目bug修好了吗",0],["你现在想聊什么",0],
+  ["提醒我看看你的语音引擎是否正常",0],["翻译“你的bug修好了吗”",0],["不用查你的运行状态",0],
+  ["如果你的语音坏了怎么办",0],["你画一张正常比例的动漫图",0],["讲个关于bug的笑话",0],
+] as const) test("chat diagnostics "+question,async t=>{
+  const f=await fixture(t);
+  f.behavior.model=async ()=>answer("普通回复");
+  for (const [name,result] of Object.entries({
+    voice_status:{edgeFirst:true,edgeOnline:true,breezeStatus:"standby",defaultVoice:"zh-CN-XiaoxiaoNeural"},
+    studio_status:"· comfy：离线",vision_status:{screen:{enabled:false}},bilibili_status:{danmakuEnabled:false}
+  })) f.extra.set(name,{ok:true,result});
+  await f.handle.receive({...incoming("chat-check",question),sender:"friend"});
+  assert.equal(f.effects(),count);assert.equal(f.sends.length,1);
+  assert.equal(f.requests.length,count?0:1);
+  if (!count) assert.equal(f.sends[0],"普通回复");
+  else {
+    assert.match(f.sends[0],/未实测全部功能/);
+    if(count===4)assert.match(f.sends[0],/晓晓.*待机.*原因待核实.*未启用/);
+  }
+});
+test("status failures never turn into model guesses",async t=>{
+ const f=await fixture(t);
+ f.extra.set("voice_status",{ok:false,error:"private detail"});
+ await f.handle.receive({...incoming("error","你的语音引擎正常吗"),sender:"friend"});
+ assert.match(f.sends[0],/语音查询失败/);assert.doesNotMatch(f.sends[0],/private detail/);assert.equal(f.requests.length,0);
 });

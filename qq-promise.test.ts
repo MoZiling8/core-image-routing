@@ -30,7 +30,7 @@ function gate() {
   return { promise, resolve };
 }
 
-async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: any, window=32000) {
+async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: any, window=32000, prefix=false) {
   const root = await temporaryDirectory("whale-channel-images-");
   await writeFile(join(root, "p.md"), "image-test-persona");
   const config = {
@@ -38,6 +38,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
     personas: { p: { name: "P", file: "p.md", provider: "model", permission: "full" } },
     channels: { web: { persona: "p", permission: "full" } }, memory: window>32000?{memory_mode:'full'}:{include_summary:false},
   };
+  if(prefix)Object.assign(config.providers[0],{model:"xing4.1-preview",base_url:"https://api-maas.teleai.com.cn/v1"});
   const logger: any = { info() {}, warn() {}, error() {} };
   const diagnostics = new Diagnostics(root, { enabled: !!diagnosticDirectory, directory: diagnosticDirectory }, logger);
   t.after(() => diagnostics.close());
@@ -53,7 +54,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
-    entries: new Map<string,any>([["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
+    entries: new Map<string,any>([["gallery_search",{origin:{plugin:"gallery"}}],["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string,args:any) => { effects++; if(typeof extra.get(name)==="function")return extra.get(name)(args);return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -66,12 +67,12 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   const channels = new Channels(memory, sessions, config);
   t.after(async () => { await channels.close(); await sessions.close(); });
   const handle = channels.register({
-    id: "qq", account: "bot", persona: "p", permission: "full",
+    id: "qq", account: prefix?"10001":"bot", persona: "p", permission: "full",
     async send(message) { sends.push(message.text); },
     async describeImages({ messageId }) { descriptions.push(messageId); return behavior.describe(messageId); },
-  });
+  },prefix?"qq":"core");
   await memory.saveSessionMeta("shared", {});
-  await handle.bind("direct:friend", "shared");
+  await handle.bind(prefix?"direct:20002":"direct:friend", "shared");
   return { root, extra, memory, handle, requests, sends, descriptions, behavior, diagnostics, effects: () => effects };
 }
 
@@ -523,4 +524,54 @@ for(const mode of ["both","empty","partial","plan","duplicate","failed","filter"
  if(["both","empty","plan"].includes(mode))assert.equal(f.sends[0],count*2+" 张");
  else assert.doesNotMatch(f.sends[0],/\d+ 张/);
  assert.ok(f.effects()<=2);
+});
+test("direct prefix retains old content, current question and tools",async t=>{
+ const f=await fixture(t,undefined,undefined,200000,true);
+ f.extra.set("gallery_list",(args:any)=>({ok:true,result:{ok:true,total:args.archived?4:11,items:[{}]}}));
+ const message=(n:number,text:string)=>({messageId:String(n),peer:"direct:20002",sender:"20002",text});
+ f.behavior.model=async n=>answer("saved"+n);
+ for(let i=0;i<10;i++)await f.handle.receive(message(i+1,(i?"newer":"first-marker")+"历史内容".repeat(1400)));
+ f.behavior.model=async()=>answer("recalled");
+ await f.handle.receive(message(11,"what did I say first?"));
+ const turn=f.requests.at(-1)!;
+ assert.equal(turn[0].role,"system");
+ assert.equal(turn.filter(v=>v.role==="system").length,1);
+ assert.match(JSON.stringify(turn),/first-marker/);
+ assert.match(turn.at(-2).content,/本轮参考资料/);
+ assert.match(turn.at(-1).content,/what did I say first/);
+ let calls=0;
+ f.behavior.model=async()=>({text:"",toolCalls:[{id:"q"+calls,name:"gallery_list",arguments:JSON.stringify({archived:!!calls++})}]});
+ await f.handle.receive(message(12,"查询图库总数"));
+ assert.equal(f.effects(),2);
+ assert.equal(f.sends.at(-1),"15 张");
+ const last=f.requests.at(-1)!;
+ assert.equal(last.at(-1).role,"tool");
+ assert.match(JSON.stringify(last),/只读统计/);
+ assert.doesNotMatch(JSON.stringify(last),/first-marker/);
+ f.behavior.model=async()=>answer("still here");
+ await f.handle.receive(message(13,"check previous details"));
+ assert.match(JSON.stringify(f.requests.at(-1)),/first-marker/);
+});
+for(const mode of ["success","empty","denied","throw","normal"])test("QQ read-only prequery "+mode,async t=>{
+ const f=await fixture(t,undefined,undefined,200000,true);
+ const args:any[]=[];
+ f.extra.set("gallery_search",(x:any)=>{
+   args.push(x);
+   if(mode==="throw")throw Error("stopped");
+   if(mode==="denied")return {ok:false,executed:false,result:"no permission"};
+   return {ok:true,result:{ok:true,items:mode==="empty"?[]:[{description:"匹配的样例内容"}]}};
+ });
+ f.behavior.model=async()=>answer("找到了匹配的样例内容");
+ const normal=mode==="normal";
+ await f.handle.receive({messageId:"100",peer:"direct:20002",sender:"20002",text:normal?"你还记得刚才的聊天吗？":"请查一下图库有没有帆船的图片，不用发图。"});
+ assert.equal(f.effects(),normal?0:1);
+ if(!normal)assert.equal(args[0].query,"帆船");
+ assert.equal(f.sends.length,1);
+ if(mode==="success"){
+   assert.equal(f.requests.length,1);
+   assert.match(JSON.stringify(f.requests[0]),/匹配的样例内容/);
+ }else if(!normal){
+   assert.equal(f.requests.length,0);
+   assert.doesNotMatch(f.sends[0],/找到了/);
+ }
 });

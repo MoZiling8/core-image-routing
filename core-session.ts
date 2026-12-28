@@ -1310,10 +1310,15 @@ export class Sessions {
         }
         diagnostics?.event("context.change", { operation: "refresh", source: "clock", after: requestTime, round: turn.round });
         const stream = activeTools.length && !literalExample ? new ToolProtocolStream(onChunk) : undefined;
+        const groupProvider = channelId.startsWith("qq-group") && !round && !transient && !task &&
+          !isolated && !supplemented && !input?.hasPending() && session.permission === "off" &&
+          !activeTools.length && !channelPictures.length && !toolPictures.length
+          ? quickGroupProvider(p.provider,route,text) : p.provider;
+        if (groupProvider !== p.provider) logger.info("QQ 群聊简短回复", { thinking: false });
         let reply;
         try {
           reply = await llm.chat({
-            provider: p.provider, messages: composeVoice && !round && !supplemented ? [...messages,
+            provider: groupProvider, messages: composeVoice && !round && !supplemented ? [...messages,
               {role:"user" as const,content:"只写这次需要念给我的简短口播稿，纯文字，不加标签、表情、动作、发送说明或工具调用。系统会在权限检查后负责转为真实语音。"}] : messages, tools: activeTools,
             onChunk: channelPictures.length || guarding ? undefined : stream?.push ?? onChunk, signal: requestSignal,
             ...(channelPictures.length && { privateChannelImages: true }),
@@ -1711,6 +1716,26 @@ const checkModules = new Map(Object.entries({
   studio: "画室", "studio/image": "绘图", "search-engine": "搜索", gallery: "图库",
   qq: "QQ", autonomy: "自主任务", ledger: "账本", computer: "电脑操作",
 }));
+// Simple, self-contained QQ group turns only. Keep the configured provider
+// and prompt. Never override an explicit reasoning preference.
+function quickGroupProvider(provider: any, route: any, text: string) {
+  if (route?.origin?.plugin !== "qq/group" || !/^qq-group(?:-[\w-]+)?$/.test(route.channel) ||
+      !/^group:[1-9]\d{4,19}$/.test(route.peer) || !route.sender || !route.messageId ||
+      !/^[1-9]\d{4,19}$/.test(route.account) || !text.startsWith("@"+route.account) ||
+      !/^xing4\.1-preview$/i.test(provider.model) ||
+      !/^https:\/\/api-maas\.teleai\.com\.cn\/v1\/?$/.test(provider.base_url) ||
+      provider.proxy_url || (provider.protocol && provider.protocol !== "openai-compatible")) return provider;
+  const params = provider.parameters ?? {};
+  if (["thinking","enable_thinking","reasoning","reasoning_effort","extra_body","response_format"]
+      .some(k => k in params)) return provider;
+  const body = text.slice(1+route.account.length).trim();
+  if (body.length > 80 || /[\r\n]/.test(body)) return provider;
+  const hello = /^(?:你好呀?|嗨|哈喽|早安|早上好|中午好|下午好|晚上好|晚安|在吗|在不在|谢谢你?|hello|hi)[呀啊啦~～!！。?？ ]{0,4}$/i;
+  const exact = /^(?:(?:群聊|回复|收件|补收|响应|速度|延迟|连通性){0,3}测试[，,：: ]+)?(?:收到(?:后)?[，, ]*)?(?:请)?(?:只|仅)(?:需|要)?(?:回(?:复)?|说|发|输出)\s*(?:以下内容)?[：: ]*(?:「[^「」@]{1,36}」|“[^“”@]{1,36}”|"[^"@]{1,36}")[。！! ]*$/;
+  if (!hello.test(body) && !exact.test(body)) return provider;
+  return { ...provider, parameters: { ...params, enable_thinking:false } };
+}
+
 async function checkFile(root: string, relative: string, tail = false) {
   try {
     const file = resolve(root, relative);

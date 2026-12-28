@@ -504,3 +504,23 @@ for(const mode of ["once","duplicate","disabled","error","wrongTime","edit","rep
  assert.equal(f.sends.length,1);
  assert.match(f.sends[0],mode==="once"?/已登记/:mode==="duplicate"?/没有重复/:mode==="disabled"?/没有设置/:["edit","repeat"].includes(mode)?/final reply/:/没能确认/);
 });
+
+for(const mode of ["both","empty","partial","plan","duplicate","failed","filter"])test("QQ verified gallery total "+mode,async t=>{
+ const f=await fixture(t);
+ const count=mode==="empty"?0:7;
+ f.extra.set("gallery_list",mode==="failed"?{ok:false,result:{ok:false}}:{ok:true,result:{ok:true,total:count,items:count?[{}]:[]}});
+ f.extra.set("qq_send_gallery",resultOk);
+ const list=(i:number,args:any)=>({name:"gallery_list",arguments:JSON.stringify(args),id:"x"+i});
+ const a=list(1,{}),b=list(2,{archived:true});
+ const both={text:"",toolCalls:[a,b]};
+ const steps=mode==="plan"?[answer("我去查一下"),both]:
+   mode==="partial"?[{text:"",toolCalls:[a]},answer("7 张"),answer("7 张")]:
+   mode==="duplicate"?[{text:"",toolCalls:[a,list(2,{archived:false})]}]:
+   mode==="filter"?[{text:"",toolCalls:[list(1,{purpose:"image"})]}]:(mode==="failed"?[both,answer("99 张")]:[both]);
+ f.behavior.model=async n=>{assert.ok(n<=steps.length);return steps[n-1]};
+ await f.handle.receive(incoming("count","你好，帮我查询图库总数，不发图。"));
+ assert.equal(f.sends.length,1);
+ if(["both","empty","plan"].includes(mode))assert.equal(f.sends[0],count*2+" 张");
+ else assert.doesNotMatch(f.sends[0],/\d+ 张/);
+ assert.ok(f.effects()<=2);
+});

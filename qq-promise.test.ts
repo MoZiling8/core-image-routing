@@ -297,3 +297,18 @@ for(const mode of ["skip","disabled","sample","gaps","silent","error","full","pa
  assert.deepEqual(seen,mode==="disabled"||mode==="skip"?[]:mode==="gaps"?[32]:mode==="error"?[12]:mode==="silent"?[12,60]:full?(mode==="full"?[0,59,118]:[0,59]):[12,60,107]);
  assert.match(f.sends[0],mode==="silent"?/未识别到清晰语音/:mode==="full"?/全段转写/:mode==="partial"?/仅完成部分/:mode==="error"?/未能转写/:mode==="gaps"?/空缺处/:mode==="sample"?/抽听片段/:/树木/);
 });
+
+test("low memory keeps subtitle evidence and does not claim to see frames",async t=>{
+ const f=await fixture(t,undefined,{describeImages:async()=>({text:"",engine:"memory_guard",route:{reason:"timeout",ms:38000,freeMiB:2200,blocked:true}})});
+ const ok=(data:any)=>({ok:true,result:{status:"ok",data}});
+ f.extra.set("bilibili_open",ok({videoRef:"test"}));
+ f.extra.set("bilibili_subtitles",ok({available:true,cues:[{text:"海上日出"}]}));
+ f.extra.set("bilibili_watch",{ok:true,result:[]});
+ f.behavior.toolMedia=[picture(12)];
+ f.behavior.model=async()=>answer("海上日出。");
+ await f.handle.receive({...incoming("guard",cardText),sender:"friend"});
+ assert.equal(f.sends.length,1);
+ assert.match(f.sends[0],/海上日出/);
+ assert.match(f.sends[0],/可用内存不足/);
+ assert.doesNotMatch(f.sends[0],/采样画面/);
+});

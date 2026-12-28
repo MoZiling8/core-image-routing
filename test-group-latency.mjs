@@ -65,3 +65,16 @@ for(const change of ['date','zone','sender','origin','missing','role','malformed
  assert.deepEqual(msgs[0],before[0]);
  for(let i=0;i<rows.length;i++)if(i!==4)assert.ok(msgs[i].content.endsWith(rows[i].content));
 });
+
+const schemaBody=src.slice(src.indexOf('function directToolPreview('),src.indexOf('function quickGroupProvider('));
+const {directToolPreview:lazy}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes('export '+schemaBody)).toString('base64'));
+const definitions=['recall_memory','edit_facts','other','autonomy_schedule','qq_say',...Array.from({length:25},(_,i)=>'gallery_sample'+i)].map(name=>Object.freeze({type:'function',function:Object.freeze({name,description:'full'.repeat(145)})}));
+for(const q of ['你好呀','写一段关于秋天的文案','陪我聊聊天','你还记得我的小名吗？'])test('compact '+q,()=>{
+ const a=lazy(definitions,q);assert.equal(a.deferred.size,25);
+ assert.deepEqual(a.tools.map(v=>v.function.name),definitions.map(v=>v.function.name));
+ for(let i=0;i<5;i++)assert.equal(a.tools[i],definitions[i]);
+ assert.equal(a.tools[6].function.parameters.type,'object');
+ assert.equal(lazy(definitions.slice(0,6),q),undefined);
+ assert.equal(lazy(a.tools,q),undefined);
+});
+for(const q of ['你还记得吗，检索一次','写一句文案，配上素材库里的猫','你好，查天气','你好，明天提醒我','给我发个晚安语音','你还记得这张图片吗','我喜欢这条视频','写一句话再发送给群聊','看看今天新闻','你觉得这个插件修复了吗','你觉得 https://example.org 怎么样','继续','照办','打开文件','我喜欢你，记住好吗','早安，帮我画一只猫','你觉得这个网站怎么样','你好，收藏一下','你觉得这个BV1xxxxxx怎样'])test('original schemas '+q,()=>assert.equal(lazy(definitions,q),undefined));

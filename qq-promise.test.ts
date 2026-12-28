@@ -53,7 +53,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
-    entries: new Map<string,any>([["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
+    entries: new Map<string,any>([["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string,args:any) => { effects++; if(typeof extra.get(name)==="function")return extra.get(name)(args);return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -273,4 +273,26 @@ for(const mode of ["both","overview","silent","failed","noFrames","plain","mixed
  if(mode==="overview")assert.match(question,/91、1997、4190/);
  if(mode==="both"){assert.doesNotMatch(f.sends[0],/错引测试/);assert.match(f.sends[0],/旁白测试/);assert.match(f.sends[0],/画面和字幕/);assert.match(JSON.stringify(f.requests[0]),/旁白测试/);}
  else assert.match(f.sends[0],/没有可用字幕.*采样画面/);
+});
+
+for(const mode of ["skip","disabled","sample","gaps","silent","error","full","partial"])test("video audio "+mode,async t=>{
+ const f=await fixture(t,undefined,{describeImages:async()=>({text:"树木"})});
+ const ok=(data:any)=>({ok:true,result:{status:"ok",data}});
+ const full=mode==="full"||mode==="partial";
+ f.extra.set("bilibili_open",ok({videoRef:"test",parts:[{page:1,duration:135}]}));
+ const available=mode==="skip"||mode==="gaps"||full;
+ f.extra.set("bilibili_subtitles",ok({available,audioEnabled:mode!=="disabled",cues:available?[{text:"山林"}]:[],gaps:mode==="gaps"?[{start:20,end:60}]:[]}));
+ f.extra.set("bilibili_watch",{ok:true,result:[]});
+ f.behavior.toolMedia=[picture(12)];
+ const seen:number[]=[];
+ f.extra.set("bilibili_transcribe",(a:any)=>{
+   seen.push(a.fromSeconds);
+   if(mode==="error"||(mode==="partial"&&seen.length===2))return {ok:false};
+   return ok({seconds:Math.min(134.02,a.toSeconds)-a.fromSeconds,trackSeconds:134.02,kib:56,text:mode==="silent"?"":"正在收集树枝生火"});
+ });
+ f.behavior.model=async()=>answer("收集树枝。");
+ await f.handle.receive({...incoming("clip",(full?"听完整内容 ":"")+"https://www.bilibili.com/video/BV1234567890/"),sender:"friend"});
+ assert.equal(f.sends.length,1);
+ assert.deepEqual(seen,mode==="disabled"||mode==="skip"?[]:mode==="gaps"?[32]:mode==="error"?[12]:mode==="silent"?[12,60]:full?(mode==="full"?[0,59,118]:[0,59]):[12,60,107]);
+ assert.match(f.sends[0],mode==="silent"?/未识别到清晰语音/:mode==="full"?/全段转写/:mode==="partial"?/仅完成部分/:mode==="error"?/未能转写/:mode==="gaps"?/空缺处/:mode==="sample"?/抽听片段/:/树木/);
 });

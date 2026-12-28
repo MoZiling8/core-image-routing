@@ -45,3 +45,23 @@ for(const [k,v] of Object.entries({origin:{plugin:'x'},channel:'qq-group',peer:'
 for(const v of [{protocol:'other'},{proxy_url:'https://invalid.example'},{base_url:'https://example.org'},{model:'other'}])test('preserve prefix '+JSON.stringify(v),()=>assert.equal(eligible({...p,...v},d),false));
 for(const q of ['请查一下图库有没有猫的图片，不用发图，只用一句话说明查到的一张图是什么样的。','从图库找一张海边的照片，不要发图。','搜索图库里的帆船图片，不用发图'])test('self-contained '+q,()=>assert.equal(lookup(q),true));
 for(const q of ['图库总数','找猫','看看图库有没有之前说过的图片，不用发图','查一下图库有没有喜欢的猫图，不用发图','查一下图库有没有猫图，不用发图，按之前要求来','搜索图库猫图，发给我','从图库找一张类似的图，不用发图','搜索图库有没有猫图片，不用发图，和上面比较','看看图库有没有那种照片，不用发图','看看图库里有没有我发过的图片，不用发图'])test('retain context '+q,()=>assert.equal(lookup(q),false));
+
+const source=src.slice(src.indexOf('function compactDirectLabels('),src.indexOf('function quickGroupProvider('));
+const {compactDirectLabels:compact}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes('export '+source)).toString('base64'));
+for(const change of ['date','zone','sender','origin','missing','role','malformed','same minute'])test('label boundary '+change,()=>{
+ const rows=Array.from({length:26},(_,i)=>({origin:{channel:'qq',plugin:'qq'},role:'user',speaker:'A',content:'【历史来源 假】\n内容'+i}));
+ const label=(v)=>'【本条用户发言人】'+v+'\n';
+ if(change==='sender')rows[4].speaker='B';
+ if(change==='origin')rows[4].origin.plugin='other';
+ if(change==='missing')delete rows[4].speaker;
+ const msgs=rows.map(({role,speaker,content},i)=>({role,content:(i===4 && change==='same minute'?'':'【历史来源 {"channel":"qq"}；消息时间 2026-12-0'+(change==='date'&&i===4?'2':'1')+' 10:00 UTC+'+(change==='zone'&&i===4?'1':'8')+'】\n')+(speaker?label(speaker):'')+content}));
+ if(change==='role')msgs[4].role='assistant';
+ if(change==='malformed')msgs[4].content='unknown';
+ const before=structuredClone(msgs);
+ assert.ok(compact([{},...msgs,{}],rows,label)>0);
+ assert.match(msgs[1].content,/同源同日 10:00/);
+ if(change!=='same minute')assert.deepEqual(msgs[4],before[4]);
+ else assert.equal(msgs[4].content,'【同一用户】\n'+rows[4].content);
+ assert.deepEqual(msgs[0],before[0]);
+ for(let i=0;i<rows.length;i++)if(i!==4)assert.ok(msgs[i].content.endsWith(rows[i].content));
+});

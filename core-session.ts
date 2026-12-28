@@ -697,6 +697,8 @@ export class Sessions {
         recent.length>16 && recentTokens>24000;
       const activeHistory=focused ? tail(recent,6000,2).rows : recent;
       const frame = assemble(activeHistory);
+      const labelSavings = stableDirect && !historyReference && activeHistory===recent
+        ? compactDirectLabels(frame.messages.slice(0,-1),activeHistory,speakerText) : 0;
       const messages: any[] = frame.messages;
       if (stableDirect && /(?:写成|只回|只写|仅回|只输出|只用)一行/.test(text) &&
           !/不|别|示例|翻译|改成多行|[「」“”"]/.test(text) && !workCandidate)
@@ -1375,7 +1377,7 @@ export class Sessions {
         const requestMessages = historyBudget
           ? [...assembled(requestRows), ...messages.slice(originalLength)] : messages;
         if (stableDirect && !round) logger.info("QQ 私聊上下文", {
-          rows: requestRows.length, available: recent.length, tools: activeTools.length,
+          labelCharsSaved: historyBudget ? 0 : labelSavings, rows: requestRows.length, available: recent.length, tools: activeTools.length,
           historyEstimate: requestRows===recent ? recentTokens : tail(requestRows,Infinity).tokens,
           toolEstimate: estimateTokens(JSON.stringify(activeTools)),
           backgroundEstimate: estimateTokens(promptText(assembled([]))),
@@ -1814,6 +1816,42 @@ const checkModules = new Map(Object.entries({
 }));
 // Simple, self-contained QQ turns only. Keep the configured provider
 // and prompt. Never override an explicit reasoning preference.
+// Lossless shorthand only for host-generated labels. Never parse the message body.
+// Keep source, date and speaker anchors local, even in long transcripts.
+function compactDirectLabels(messages:any[], rows:any[], speakerLabel:(value:any,content:string)=>string) {
+  if (rows.length < 16 || messages.length !== rows.length+2) return 0;
+  let source="", speaker="", age=0, saved=0;
+  for(let i=0;i<rows.length;i++){
+    const row=rows[i], m=messages[i+1];
+    const reset=()=>{ source=""; speaker=""; age=0; };
+    if(!m || m.role!==row.role || !["user","assistant"].includes(m.role) ||
+       row.origin?.channel!=="qq" || row.origin.plugin!=="qq" ||
+       typeof row.content!=="string" || typeof m.content!=="string" || !m.content.endsWith(row.content)){
+      reset(); continue;
+    }
+    const user=m.role==="user";
+    const who=user && row.speaker ? speakerLabel(row.speaker,"") : "";
+    const head=m.content.slice(0,m.content.length-row.content.length);
+    if(!head.endsWith(who) || (user && !who)){reset(); continue;}
+    const label=head.slice(0,head.length-who.length);
+    const match=/^【历史来源 (\{[^\n]*\}；消息时间 \d{4}-\d\d-\d\d) (\d\d:\d\d) (UTC[+-][0-9:]+)】\n$/u.exec(label);
+    if(label && !match){reset();continue;}
+    const key=match ? match[1]+" "+match[3] : source;
+    if(!key){reset();continue;}
+    if(key!==source || age>=12 || (who && speaker && speaker!==who)){
+      if(!match){reset();continue;}
+      source=key; speaker=who; age=1; continue;
+    }
+    age++;
+    const stamp=match ? "【同源同日 "+match[2]+"】\n" : "";
+    const author=who && who===speaker ? "【同一用户】\n" : who;
+    if(who) speaker=who;
+    if(stamp.length+author.length>=head.length) continue;
+    saved+=head.length-stamp.length-author.length;
+    m.content=stamp+author+row.content;
+  }
+  return saved;
+}
 function quickGroupProvider(provider: any, route: any, text: string) {
   if (route?.origin?.plugin !== "qq/group" || !/^qq-group(?:-[\w-]+)?$/.test(route.channel) ||
       !/^group:[1-9]\d{4,19}$/.test(route.peer) || !route.sender || !route.messageId ||

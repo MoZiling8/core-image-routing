@@ -55,11 +55,13 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   const extra = new Map<string,any>();
   const tools = {
     entries: new Map<string,any>([["gallery_search",{origin:{plugin:"gallery"}}],["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
-    list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
+    list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name,...(extra.size>=24?{description:"test".repeat(150)}:{})}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string,args:any) => { effects++; if(typeof extra.get(name)==="function")return extra.get(name)(args);return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
   };
-  const llm = { chat: async ({ messages }: any) => {
+  const schemas:any[][]=[];
+  const llm = { chat: async ({ messages, tools }: any) => {
+    schemas.push(structuredClone(tools));
     requests.push(structuredClone(messages));
     return behavior.model(requests.length);
   } };
@@ -73,7 +75,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   },prefix?"qq":"core");
   await memory.saveSessionMeta("shared", {});
   await handle.bind(prefix?"direct:20002":"direct:friend", "shared");
-  return { root, extra, memory, handle, requests, sends, descriptions, behavior, diagnostics, effects: () => effects };
+  return { root, schemas, extra, memory, handle, requests, sends, descriptions, behavior, diagnostics, effects: () => effects };
 }
 
 const check = "请全面自查一下";
@@ -577,4 +579,37 @@ for(const mode of ["success","empty","denied","throw","normal"])test("QQ read-on
    assert.equal(f.requests.length,0);
    assert.doesNotMatch(f.sends[0],/找到了/);
  }
+});
+
+for(const mode of ["chat","mixed","normal","task","memory","pending"])test("direct schema loading "+mode,async t=>{
+ const f=await fixture(t,undefined,undefined,200000,true);
+ const names=["gallery_search","remember_fact","other_plugin", ...Array.from({length:25},(_,i)=>"studio_sample"+i)];
+ for(const name of names)f.extra.set(name,()=>({ok:true,result:"sample"}));
+ const msg=(n:number,text:string)=>({messageId:String(n),peer:"direct:20002",sender:"20002",text});
+ let pending:any;
+ f.behavior.model=async n=>{
+   if(n===1 && mode==="pending"){pending=f.handle.receive(msg(2,"另一个问题"));return invoke(1,"gallery_search");}
+   if(n===1 && mode==="mixed")return {text:"discard",toolCalls:[...invoke(1,"remember_fact").toolCalls,...invoke(2,"gallery_search").toolCalls]};
+   if(n===1 && mode==="memory")return invoke(n,"remember_fact");
+   if(mode==="normal" && n<=2)return invoke(n,"gallery_search");
+   return answer(mode==="pending"?"reply "+n:"final reply");
+ };
+ await f.handle.receive(msg(1,mode==="task"?"帮我打开文件夹":"你觉得今天的心情怎么样？"));
+ await pending;
+ const schema=(i:number,n:string)=>f.schemas[i].find(v=>v.function.name===n)?.function;
+ assert.equal(!!schema(0,"gallery_search")?.description?.includes("按需加载"),mode!=="task");
+ for(const name of ["remember_fact","other_plugin"])assert.equal(schema(0,name).description,"test".repeat(150));
+ if(["mixed","normal","pending"].includes(mode))assert.equal(schema(1,"gallery_search").description,"test".repeat(150));
+ assert.equal(f.effects(),["normal","memory"].includes(mode)?1:0);
+ if(mode==="task"){
+   assert.deepEqual(f.sends,["本轮没有取得可核实的完整结果，已停止重试。"]);
+   assert.ok(f.requests.length<=2);return;
+ }
+ if(mode==="pending"){
+   assert.deepEqual(f.sends,["reply 2","reply 3"]);
+   assert.match(JSON.stringify(f.requests[2].at(-1)),/另一个问题/);
+   assert.equal(f.requests.length,3);return;
+ }
+ assert.deepEqual(f.sends,["final reply"]);
+ assert.equal(f.requests.length,mode==="normal"?3:["chat","task"].includes(mode)?1:2);
 });

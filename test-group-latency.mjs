@@ -19,7 +19,7 @@ for(const input of ['请分析一下这个问题','请只回复答案，12×34�
 for(const [k,v] of Object.entries({origin:{plugin:'other'},channel:'qq',sender:'',peer:'direct:20001',account:'10002',messageId:null}))test('scope '+k,()=>assert.equal(choose(p,{...r,[k]:v},tag+'你好'),p));
 for(const [k,v] of Object.entries({model:'other',base_url:'https://example.org/v1',proxy_url:'https://example.org',protocol:'other'}))test('preserve '+k,()=>{const a={...p,[k]:v};assert.equal(choose(a,r,tag+'你好'),a)});
 for(const k of ['thinking','enable_thinking','reasoning','reasoning_effort','response_format','extra_body'])test('explicit '+k,()=>{const a={...p,parameters:{[k]:true}};assert.equal(choose(a,r,tag+'你好'),a)});
-const {quickDirectProvider:direct,directWindow}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(body+'\nexport {quickDirectProvider,directWindow}')).toString('base64'));
+const {standaloneGalleryLookup:lookup,directPrefixEligible:eligible,quickDirectProvider:direct,directWindow}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(body+'\nexport {standaloneGalleryLookup,directPrefixEligible,quickDirectProvider,directWindow}')).toString('base64'));
 const d={...r,channel:'qq',peer:'direct:30001',origin:{plugin:'qq'}};
 for(const msg of ['你好！','在吗？','谢谢你','晚安','私聊响应测试，收到请只回「示例123」。','请只回复“收到”','仅输出"OK"']) test('direct '+msg,()=>{
  assert.deepEqual(direct(p,d,msg),{...p,parameters:{temperature:0.7,enable_thinking:false}})
@@ -40,3 +40,8 @@ const {requestedWork:work,galleryCountQuery:count}=await import('data:text/javas
 for(const q of ['你好，帮我实际调用图库工具查一下目前总共有多少张图片，只报总数，不发图，不修改。','查询图库总数','你好，请统计一下图库里有多少张照片？','图库里有多少张图'])test('gallery count '+q,()=>{assert.equal(count(q),true);assert.equal(work(q),'gallery')});
 for(const q of ['你好','不用查图库总数','不要查询图库总数','你觉得图库应该有多少张图片','明天提醒我查图库总数','查询图库总数后删除图片','图库里有多少张猫图','请只回「图库总数」','示例：查询图库总数','如果查询图库总数会怎样','统计图库里已归档的图片数量','你好，查一下图库总数并发一张照片'])test('no aggregate '+q,()=>assert.equal(count(q),false));
 test('greeting prefix preserves normal lookup',()=>{assert.equal(work('你好，查一下今天的新闻'),'search');assert.equal(work('你好，不要查今天的新闻'),undefined)});
+test('prefix applies to native direct turns only',()=>assert.equal(eligible(p,d),true));
+for(const [k,v] of Object.entries({origin:{plugin:'x'},channel:'qq-group',peer:'direct:20002',sender:'',messageId:null,account:d.sender}))test('prefix scope '+k,()=>assert.equal(eligible(p,{...d,[k]:v}),false));
+for(const v of [{protocol:'other'},{proxy_url:'https://invalid.example'},{base_url:'https://example.org'},{model:'other'}])test('preserve prefix '+JSON.stringify(v),()=>assert.equal(eligible({...p,...v},d),false));
+for(const q of ['请查一下图库有没有猫的图片，不用发图，只用一句话说明查到的一张图是什么样的。','从图库找一张海边的照片，不要发图。','搜索图库里的帆船图片，不用发图'])test('self-contained '+q,()=>assert.equal(lookup(q),true));
+for(const q of ['图库总数','找猫','看看图库有没有之前说过的图片，不用发图','查一下图库有没有喜欢的猫图，不用发图','查一下图库有没有猫图，不用发图，按之前要求来','搜索图库猫图，发给我','从图库找一张类似的图，不用发图','搜索图库有没有猫图片，不用发图，和上面比较','看看图库有没有那种照片，不用发图','看看图库里有没有我发过的图片，不用发图'])test('retain context '+q,()=>assert.equal(lookup(q),false));

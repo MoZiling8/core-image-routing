@@ -290,9 +290,10 @@ for(const mode of ["skip","disabled","sample","gaps","silent","error","full","pa
    if(mode==="error"||(mode==="partial"&&seen.length===2))return {ok:false};
    return ok({seconds:Math.min(134.02,a.toSeconds)-a.fromSeconds,trackSeconds:134.02,kib:56,text:mode==="silent"?"":"正在收集树枝生火"});
  });
- f.behavior.model=async()=>answer("收集树枝。");
+ f.behavior.model=async()=>answer("收集树枝。为家人准备晚餐。");
  await f.handle.receive({...incoming("clip",(full?"听完整内容 ":"")+"https://www.bilibili.com/video/BV1234567890/"),sender:"friend"});
  assert.equal(f.sends.length,1);
+ if(mode==="sample"){assert.doesNotMatch(f.sends[0],/家人/);assert.match(f.sends[0],/收集树枝/);}
  assert.deepEqual(seen,mode==="disabled"||mode==="skip"?[]:mode==="gaps"?[32]:mode==="error"?[12]:mode==="silent"?[12,60]:full?(mode==="full"?[0,59,118]:[0,59]):[12,60,107]);
  assert.match(f.sends[0],mode==="silent"?/未识别到清晰语音/:mode==="full"?/全段转写/:mode==="partial"?/仅完成部分/:mode==="error"?/未能转写/:mode==="gaps"?/空缺处/:mode==="sample"?/抽听片段/:/树木/);
 });

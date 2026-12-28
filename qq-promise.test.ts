@@ -53,7 +53,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
-    entries: new Map<string,any>([["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
+    entries: new Map<string,any>([["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string,args:any) => { effects++; if(typeof extra.get(name)==="function")return extra.get(name)(args);return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -311,4 +311,31 @@ test("low memory keeps subtitle evidence and does not claim to see frames",async
  assert.match(f.sends[0],/海上日出/);
  assert.match(f.sends[0],/可用内存不足/);
  assert.doesNotMatch(f.sends[0],/采样画面/);
+});
+
+for(const mode of ["paired","quiet","missing","uncertain","wordFallback","fullSingle"])test("ordered preview "+mode,async t=>{
+ const f=await fixture(t,undefined,{describeImages:async()=>({text:"森林"})});
+ const ok=(data:any)=>({ok:true,result:{status:"ok",data}});
+ const seen:number[]=[];
+ const clip=(text:string)=>({text,kib:60,seconds:16,engine:"cloud",cloudMs:125,wallMs:160});
+ f.extra.set("bilibili_open",ok({videoRef:"test",parts:[{page:1,duration:135}]}));
+ f.extra.set("bilibili_subtitles",ok({available:false,audioEnabled:true}));
+ f.extra.set("bilibili_watch",{ok:true,result:[]});
+ f.behavior.toolMedia=[picture(12)];
+ f.extra.set("bilibili_transcribe_pair",(a:any)=>{
+   seen.push(a.first,a.second);
+   return ok({clips:[mode==="missing"?null:clip(mode==="quiet"?"":mode==="uncertain"?"和妻子出门":"起点看见大树"),clip(mode==="quiet"?"":"中间看见猴子")]});
+ });
+ f.extra.set("bilibili_transcribe",(a:any)=>{seen.push(a.fromSeconds);return ok({...clip("终点到达湖边"),seconds:a.toSeconds-a.fromSeconds})});
+ f.behavior.model=async()=>answer(mode==="wordFallback"?"":mode==="uncertain"?"他的妻子出门。看见湖边。":"看见湖边。");
+ if(mode==="wordFallback")f.extra.set("bilibili_transcribe",(a:any)=>{seen.push(a.fromSeconds);return ok(clip("点击链接领取红包奖励"))});
+ await f.handle.receive({...incoming("dual",(mode==="fullSingle"?"听完整内容 ":"")+"https://www.bilibili.com/video/BV1234567890/"),sender:"friend"});
+ assert.equal(f.sends.length,1);
+ assert.deepEqual(seen,mode==="quiet"?[12,60]:mode==="fullSingle"?[0,59,118]:[12,60,107]);
+ if(mode==="wordFallback"){assert.match(f.sends[0],/关键词/);assert.doesNotMatch(f.sends[0],/红包|奖励/);}
+ if(mode==="uncertain"){assert.doesNotMatch(JSON.stringify(f.requests),/妻子/);assert.doesNotMatch(f.sends[0],/妻子/);assert.match(f.sends[0],/湖边/);}
+ if(mode==="paired")assert.match(JSON.stringify(f.requests),/起点.*中间.*终点/);
+ if(mode==="missing")assert.match(JSON.stringify(f.requests),/中间.*终点/);
+ if(mode==="quiet")assert.match(f.sends[0],/未识别到清晰语音/);
+ if(mode==="fullSingle")assert.match(f.sends[0],/全段转写/);
 });

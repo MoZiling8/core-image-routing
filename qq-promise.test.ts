@@ -30,13 +30,13 @@ function gate() {
   return { promise, resolve };
 }
 
-async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: any) {
+async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: any, window=32000) {
   const root = await temporaryDirectory("whale-channel-images-");
   await writeFile(join(root, "p.md"), "image-test-persona");
   const config = {
-    providers: [{ id: "model", model: "chat", base_url: "https://unused.invalid", context_window: 32000 }],
+    timezone:"Asia/Shanghai",providers: [{ id: "model", model: "chat", base_url: "https://unused.invalid", context_window: window }],
     personas: { p: { name: "P", file: "p.md", provider: "model", permission: "full" } },
-    channels: { web: { persona: "p", permission: "full" } }, memory: { include_summary: false },
+    channels: { web: { persona: "p", permission: "full" } }, memory: window>32000?{memory_mode:'full'}:{include_summary:false},
   };
   const logger: any = { info() {}, warn() {}, error() {} };
   const diagnostics = new Diagnostics(root, { enabled: !!diagnosticDirectory, directory: diagnosticDirectory }, logger);
@@ -53,7 +53,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
-    entries: new Map<string,any>([["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
+    entries: new Map<string,any>([["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string,args:any) => { effects++; if(typeof extra.get(name)==="function")return extra.get(name)(args);return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -338,4 +338,169 @@ for(const mode of ["paired","quiet","missing","uncertain","wordFallback","fullSi
  if(mode==="missing")assert.match(JSON.stringify(f.requests),/中间.*终点/);
  if(mode==="quiet")assert.match(f.sends[0],/未识别到清晰语音/);
  if(mode==="fullSingle")assert.match(f.sends[0],/全段转写/);
+});
+
+for(const mode of ["read","promise","failed","denied","noTool","after","reminder","multi","quote","credentials","empty"])test("private site "+mode,async t=>{
+ const f=await fixture(t);
+ const url="https://example.org/#/";
+ const normal=["denied","reminder","multi","quote","credentials"].includes(mode);
+ const q=({denied:"不要打开"+url,reminder:"明天提醒我看看"+url,multi:"看看"+url+" "+url,quote:"翻译“看看这是什么网站"+url+"”",credentials:"看看https://user:secret@example.org/",after:url+" 这是什么网站？"} as any)[mode]??"看看这是什么网站"+url;
+ let calls=0;
+ if(mode!=="noTool")f.extra.set("surf_read",(args:any)=>{
+   calls++;
+   return mode==="failed"?{ok:false}:{ok:true,result:{status:"ok",data:mode==="empty"?{}:{title:"自然百科",text:"介绍自然现象"}}};
+ });
+ f.behavior.model=async()=>answer(normal?"普通回复":mode==="promise"?"我打开看看是什么网站🐳":"这是自然百科，介绍自然现象。");
+ await f.handle.receive({...incoming("website",q),sender:"friend"});
+ assert.equal(f.sends.length,1);
+ assert.equal(calls,normal||mode==="noTool"?0:1);
+ assert.match(f.sends[0],normal?/普通回复/:mode==="promise"?/网页标题是/:mode==="failed"?/没能读取/:mode==="noTool"?/没有可用/:mode==="empty"?/可读内容/:/自然百科/);
+ assert.doesNotMatch(f.sends[0],/我打开看看/);
+});
+
+const workQuery="帮我搜一下今天的科技新闻";
+const resultOk={ok:true,result:{status:"ok",data:{items:[{title:"新闻资料"}]}}};
+const resultError={ok:true,result:{status:"error",error:{code:"timeout"}}};
+const doing="我马上去查一下🐳";
+const webCall=invoke(2,"search_web");
+const webDone="根据检索结果，找到了新闻资料。";
+for(const [label,text,steps,result,effects,expect] of [
+  ["promise",workQuery,[answer(doing),webCall,answer(webDone)],resultOk,1,"新闻资料"],
+  ["invented",workQuery,[answer("已经查完了，一切正常。"),webCall,answer(webDone)],resultOk,1,"新闻资料"],
+  ["unsupported answer",workQuery,[answer("科技公司今天发布了新品。"),answer(doing)],resultOk,0,"停止重试"],
+  ["wrong tool",workQuery,[invoke(1),answer(webDone),webCall,answer(webDone)],resultOk,2,"新闻资料"],
+  ["ack",workQuery,[invoke(1,"qq_acknowledge"),answer(doing),webCall,answer(webDone)],resultOk,2,"新闻资料"],
+  ["duplicate ack",workQuery,[invoke(1,"qq_acknowledge"),invoke(2,"qq_acknowledge")],resultOk,1,"停止"],
+  ["blocked recovery",workQuery,[answer(doing),invoke(2,"draw")],resultOk,0,"停止"],
+  ["null data",workQuery,[webCall,answer(webDone),answer(webDone)],{ok:true,result:{status:"ok",data:null}},1,"未能确认"],
+  ["empty search",workQuery,[webCall,answer(webDone),answer("没有找到相关结果。")],{ok:true,result:{status:"ok",data:{results:[]}}},1,"没有找到"],
+  ["actual empty",workQuery,[webCall,answer("没有找到相关结果。")],{ok:true,result:{status:"ok",data:{results:[]}}},1,"没有找到"],
+  ["inner error",workQuery,[webCall,answer(webDone),answer(webDone)],resultError,1,"未能确认"],
+  ["transport",workQuery,[webCall,answer(doing),answer("无法读取，接口超时。")],{ok:false,result:"timeout"},1,"无法读取"],
+  ["skipped",workQuery,[webCall,answer(webDone),answer(webDone)],{ok:true,executed:false,result:"ok"},1,"未能确认"],
+  ["repeat",workQuery,[webCall,invoke(3,"search_web")],resultOk,1,"没有重复"],
+  ["clarify",workQuery,[answer("你想看哪个地区的新闻？")],resultOk,0,"哪个地区"],
+  ["summary only",workQuery,[webCall,answer(doing),answer(webDone)],resultOk,1,"新闻资料"],
+  ["no resubmit","画一张猫咪",[invoke(1,"draw"),answer("画好了"),invoke(2,"draw")],{ok:true,result:{status:"running"}},1,"处理中"],
+  ["queued","画一张猫咪",[invoke(1,"draw"),answer("绘图任务正在排队。")],{ok:true,result:{status:"queued"}},1,"排队"],
+  ["gallery","从图库找一张猫猫",[answer("我去找找"),invoke(2,"gallery_search"),answer("找到了猫猫。")],resultOk,1,"猫猫"],
+  ["file error","检查文件目录",[{text:"",toolCalls:[{name:"computer_task",id:"file",arguments:JSON.stringify({operations:[{action:"read"}]})}]},answer("已经执行好了"),answer("已完成")],{ok:true,result:{state:"completed",steps:[{ok:false}]}},1,"未能确认"],
+  ["site question","这个链接里主要讲什么 https://example.org/",[answer("我打开看看是什么网站🐳"),invoke(2,"surf_read"),answer("页面介绍自然现象。")],resultOk,1,"自然现象"],
+  ["reminder","明天提醒我搜索新闻",[answer("好的")],resultOk,0,"好的"],
+  ["quote","翻译“帮我查一下最新天气”",[answer("好的")],resultOk,0,"好的"],
+  ["cancel","先别搜新闻了",[answer("好的")],resultOk,0,"好的"],
+  ["conversation","看看窗外的晚霞",[answer("我去看看窗外")],resultOk,0,"窗外"],
+  ["no query","我喜欢看新闻",[answer("好的")],resultOk,0,"好的"],
+  ["decline",workQuery,[answer("无法访问搜索服务。")],resultOk,0,"无法访问"],
+] as const)test("work evidence "+label,async t=>{
+  const f=await fixture(t);
+  for(const key of ["search_web","gallery_search","draw","computer_task","surf_read"])f.extra.set(key,result);
+  f.behavior.model=async n=>{assert.ok(n<=steps.length);return steps[n-1]};
+  await f.handle.receive({...incoming("work",text),sender:"friend"});
+  assert.equal(f.requests.length,steps.length);assert.equal(f.effects(),effects);
+  assert.equal(f.sends.length,1);assert.ok(f.sends[0].includes(expect),f.sends[0]);
+});
+test("work canonical arguments and bounded loops",async t=>{
+ for(const changing of [false,true]){
+  const f=await fixture(t);
+  f.extra.set("search_web",resultOk);
+  f.behavior.model=async n=>{
+    assert.ok(n<=9);
+    const r=invoke(n,"search_web");
+    r.toolCalls[0].arguments=changing?JSON.stringify({query:"n"+n}):n===1?'{"query":"news","limit":1}':'{ "limit":1, "query":"news"}';
+    return r;
+  };
+  await f.handle.receive(incoming("loop",workQuery));
+  assert.equal(f.effects(),changing?8:1);assert.equal(f.sends.length,1);
+ }
+});
+
+test("work focus preserves followup history",async t=>{
+ const f=await fixture(t,undefined,undefined,128000);
+ for(let i=0;i<30;i++)await f.memory.appendEvent({session:"shared",type:"message",role:i%2?"assistant":"user",text:"历史标记"+i+"占".repeat(900)});
+ f.behavior.model=async()=>answer("无法访问新闻服务。");
+ await f.handle.receive(incoming("fresh","帮我搜一下今天的科技新闻"));
+ assert.match(JSON.stringify(f.requests[0]),/历史标记29/);
+ assert.doesNotMatch(JSON.stringify(f.requests[0]),/历史标记0占/);
+ await f.handle.receive(incoming("follow","帮我查一下刚才那个新闻"));
+ assert.match(JSON.stringify(f.requests[1]),/历史标记0占/);
+});
+for(const action of ["list","read","search","write","delete","execute","browserTouch"])test("file correction "+action,async t=>{
+ const f=await fixture(t);
+ const canRead=["list","read","search"].includes(action);
+ f.extra.set("computer_task",{ok:true,result:{state:"completed",steps:[{action,ok:true}]}});
+ const call=invoke(2,"computer_task");
+ call.toolCalls[0].arguments=JSON.stringify({operations:[{action:"list"},{action}]});
+ f.behavior.model=async n=>[answer("我去看看文件"),call,answer("文件检查完成。")][n-1];
+ await f.handle.receive(incoming("file","看看文件目录"));
+ assert.equal(f.effects(),canRead?1:0);
+ assert.match(f.sends[0],canRead?/检查完成/:/只允许/);
+});
+for(const [text,calls] of [["我喜欢晴天",1],["明天提醒我查新闻",1],["帮我搜一下北京天气",2]] as const)test("no evidence empty result "+text,async t=>{
+ const f=await fixture(t);
+ f.extra.set("search_web",resultOk);
+ f.behavior.model=async()=>answer("没搜到任何结果");
+ await f.handle.receive(incoming("proof",text));
+ assert.equal(f.requests.length,calls);
+ assert.equal(f.effects(),0);
+});
+test("pending operation is not a delivery",async t=>{
+ const f=await fixture(t);
+ f.extra.set("qq_send_gallery",{ok:true,result:{confirmed:false,status:"sent"}});
+ f.behavior.model=async n=>[invoke(1,"qq_send_gallery"),answer("已经发给你啦"),answer("我已发出图片")][n-1];
+ await f.handle.receive(incoming("proof","从图库发一张猫的图片给我"));
+ assert.equal(f.effects(),1);
+ assert.match(f.sends[0],/未能确认/);
+});
+
+
+for(const action of ["get","cancel","other"])test("check only own pending drawing "+action,async t=>{
+ const f=await fixture(t);
+ f.extra.set("draw",{ok:true,result:{status:"running",taskId:"a"}});
+ f.extra.set("draw_task",{ok:true,result:{status:"ok",taskId:"a",files:["test.png"]}});
+ const get=invoke(2,"draw_task");
+ get.toolCalls[0].arguments=JSON.stringify({id:action==="other"?"b":"a",action:action==="cancel"?"cancel":"get"});
+ f.behavior.model=async n=>[invoke(1,"draw"),get,answer("画好了。")][n-1];
+ await f.handle.receive(incoming("drawing","画一张蓝天"));
+ assert.equal(f.effects(),action==="get"?2:1);
+ assert.match(f.sends[0],action==="get"?/画好了/:/处理中/);
+});
+
+for(const mode of ["web","academic","error","empty"])test("grouped evidence "+mode,async t=>{
+ const f=await fixture(t);
+ const key=mode==="academic"?"items":"results";
+ const tool=mode==="academic"?"search_scholar":"search_web";
+ const groups=[{error:{code:"timeout"},[key]:[]}];
+ if(mode!=="error")groups.push({[key]:mode==="empty"?[]:[{title:"示例新闻"}]} as any);
+ f.extra.set(tool,{ok:true,result:{status:"ok",data:{mode:"aggregate",[key]:[],groups}}});
+ f.behavior.model=async n=>n===1?invoke(n,tool):answer(mode==="empty"?"未找到匹配项":mode==="error"?"已查到新闻":"找到示例新闻。");
+ await f.handle.receive(incoming("group",workQuery));
+ assert.equal(f.effects(),1);
+ assert.match(f.sends[0],mode==="error"?/未能确认/:mode==="empty"?/未找到/:/示例新闻/);
+});
+for(const send of [true,false])test("gallery read only "+send,async t=>{
+ const f=await fixture(t);
+ f.extra.set("gallery_search",resultOk);f.extra.set("qq_send_gallery",resultOk);
+ f.behavior.model=async n=>[answer("我去翻翻图库"),invoke(2,send?"qq_send_gallery":"gallery_search"),answer("找到了猫猫。")][n-1];
+ await f.handle.receive(incoming("gallery","从图库找一张有猫的图片，不用发图。"));
+ assert.equal(f.effects(),send?0:1);
+ assert.match(f.sends[0],send?/停止/:/猫猫/);
+});
+
+for(const mode of ["once","duplicate","disabled","error","wrongTime","edit","repeat"])test("single reminder receipt "+mode,async t=>{
+ const f=await fixture(t);
+ t.mock.timers.enable({apis:["Date"],now:Date.parse("2098-12-28T08:58:00.000Z")});
+ const text=mode==="edit"?"今天17:02提醒我喝水，改成17:05":mode==="repeat"?"今天17:02提醒我喝水，每天重复":"今天17:02在这个QQ私聊提醒我喝水，提醒内容是“喝水”，只提醒一次。";
+ const reminder={kind:"agreement",state:"open",text,id:"x",dueAt:"2098-12-28T09:02:00.000Z"};
+ const calls:string[]=[];
+ f.extra.set("autonomy_schedule",(a:any)=>{calls.push(a.action);return {ok:true,result:{ok:true,automaticEnabled:mode!=="disabled",timezone:"Asia/Shanghai"}}});
+ f.extra.set("autonomy_intents",(a:any)=>{
+   calls.push(a.action);
+   if(a.action==="list")return {ok:true,result:{ok:true,items:mode==="duplicate"?[reminder]:[]}};
+   return {ok:true,result:{ok:mode!=="error",intent:{...reminder,dueAt:mode==="wrongTime"?"2098-12-28T09:03:00Z":a.dueAt}}};
+ });
+ await f.handle.receive({...incoming("one",text),sender:"friend"});
+ assert.deepEqual(calls,["edit","repeat"].includes(mode)?[]:mode==="disabled"?["get"]:mode==="duplicate"?["get","list"]:["get","list","remember"]);
+ assert.equal(f.sends.length,1);
+ assert.match(f.sends[0],mode==="once"?/已登记/:mode==="duplicate"?/没有重复/:mode==="disabled"?/没有设置/:["edit","repeat"].includes(mode)?/final reply/:/没能确认/);
 });

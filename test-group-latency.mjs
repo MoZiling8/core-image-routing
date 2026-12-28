@@ -78,3 +78,18 @@ for(const q of ['你好呀','写一段关于秋天的文案','陪我聊聊天','
  assert.equal(lazy(a.tools,q),undefined);
 });
 for(const q of ['你还记得吗，检索一次','写一句文案，配上素材库里的猫','你好，查天气','你好，明天提醒我','给我发个晚安语音','你还记得这张图片吗','我喜欢这条视频','写一句话再发送给群聊','看看今天新闻','你觉得这个插件修复了吗','你觉得 https://example.org 怎么样','继续','照办','打开文件','我喜欢你，记住好吗','早安，帮我画一只猫','你觉得这个网站怎么样','你好，收藏一下','你觉得这个BV1xxxxxx怎样'])test('original schemas '+q,()=>assert.equal(lazy(definitions,q),undefined));
+
+const hotTools=["gallery_search","gallery_list","search_web","surf_read"].map(name=>({type:"function",function:{name,parameters:{type:"object",required:["q"]},description:"full"}}));
+for(const tool of hotTools)test("unchanged registered read "+tool.function.name,()=>{
+ const input=[...definitions,tool];
+ const list=lazy(input,"今天心情怎么样？");
+ assert.equal(list.tools.at(-1),tool);
+ assert.equal(list.deferred.has(tool.function.name),false);
+});
+for(const verb of ["发送","删除","归档","修改","分享","做成","清空","语音","提醒"])test("no shortcut with "+verb,()=>{
+ assert.equal(lazy([...definitions,...hotTools],"还记得吗？在素材库按关键词检索小猫，再"+verb),undefined);
+});
+
+const {conciseReadAnswer:single}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(schemaBody+'\nexport {conciseReadAnswer}')).toString('base64'));
+for(const q of ["给我一个真实编号和一句理由","选一张，给编号和一句话"])test("single "+q,()=>assert.equal(single(q),true));
+for(const q of ["每张一个编号和一句理由","不要只给一个编号和一句理由","详细对比，给一个编号和一句理由","一句理由","列出三个编号和一句话"])test("no forced choice "+q,()=>assert.equal(single(q),false));

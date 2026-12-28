@@ -859,6 +859,9 @@ export class Sessions {
           }
         }
       }
+      // Reuse the same tool prefix for the answer after a successful read.
+      // Never carry this across turns, expanded batches or merged user input.
+      let reuseReadTools:boolean = false;
       let recoveryRounds = 0;
       // Completion is the model's decision; cancellation, permissions and context capacity still apply.
       for (let round = 0; ; round++) {
@@ -1376,11 +1379,18 @@ export class Sessions {
         // Any merged input or new task uses the unabridged frame.
         const requestMessages = historyBudget
           ? [...assembled(requestRows), ...messages.slice(originalLength)] : messages;
-        const preview = stableDirect && plainFirstTurn && activeTools===toolList &&
+        const followRead:boolean = reuseReadTools && !supplemented && !channelPictures.length && !toolPictures.length;
+        reuseReadTools = false;
+        const preview:ReturnType<typeof directToolPreview> = stableDirect && (plainFirstTurn || followRead) && activeTools===toolList &&
           !workCandidate && !privateLookup && !conversationalStatus && !literalExample &&
           !voiceRequest && !speechOnly && !composeVoice && !input?.hasPending()
           ? directToolPreview(activeTools,text) : undefined;
-        const requestTools=preview?.tools ?? activeTools;
+        const requestTools:typeof activeTools=preview?.tools ?? activeTools;
+        const onePick:boolean=!!preview && followRead && conciseReadAnswer(text) &&
+          messages.at(-1)?.role==="tool" && messages.at(-2)?.tool_calls?.length===1 &&
+          messages.at(-2).tool_calls[0].function?.name==="gallery_search";
+        const modelMessages:typeof requestMessages=onePick ? [...requestMessages,{role:"user",content:
+          "【本轮格式】按原要求只选一个最合适的真实候选，编号和一句理由写在同一行。无合适候选就如实说明。不要开场、罗列其他图片或重复检索。"}] : requestMessages;
         if (stableDirect && !round) logger.info("QQ 私聊上下文", {
           labelCharsSaved: historyBudget ? 0 : labelSavings, rows: requestRows.length, available: recent.length, tools: activeTools.length,
           historyEstimate: requestRows===recent ? recentTokens : tail(requestRows,Infinity).tokens,
@@ -1394,7 +1404,7 @@ export class Sessions {
         try {
           reply = await llm.chat({
             provider: turnProvider, messages: composeVoice && !round && !supplemented ? [...messages,
-              {role:"user" as const,content:"只写这次需要念给我的简短口播稿，纯文字，不加标签、表情、动作、发送说明或工具调用。系统会在权限检查后负责转为真实语音。"}] : requestMessages, tools: requestTools,
+              {role:"user" as const,content:"只写这次需要念给我的简短口播稿，纯文字，不加标签、表情、动作、发送说明或工具调用。系统会在权限检查后负责转为真实语音。"}] : modelMessages, tools: requestTools,
             onChunk: channelPictures.length || guarding || preview ? undefined : stream?.push ?? onChunk, signal: requestSignal,
             ...(channelPictures.length && { privateChannelImages: true }),
             ...(task && { privateTaskData: true }),
@@ -1621,6 +1631,8 @@ export class Sessions {
         let spoken = "";
         const attachments = [];
         let superseded = false;
+        reuseReadTools = !!preview && reply.toolCalls.length>0 &&
+          reply.toolCalls.every((call:any)=>directReadTool(call.name) && offeredNames.has(call.name));
         for (const call of reply.toolCalls) {
           const toolSignal = mediaSignals.length ? AbortSignal.any([signal, ...mediaSignals]) : signal;
           toolSignal.throwIfAborted();
@@ -1699,6 +1711,7 @@ export class Sessions {
               call.name === "qq_say" && toolOrigin?.plugin === "voice/speak" && deliveredVoice(result))
             spoken = "语音内容记录：" + String((result.result as any).text || "已发送");
           const media = tools.multimodal?.(result);
+          if (superseded || media || !result.ok || result.result?.ok===false) reuseReadTools=false;
           const storedResult = tools.stored?.(result) ?? (turn.transient ? { ok: result.ok, result: null, transient: true } : result);
           if (channelPictures.length && (echoesPictures(JSON.stringify(storedResult)) ||
             (!media && storedResult !== result && echoesPictures(JSON.stringify(result)))))
@@ -1876,21 +1889,35 @@ function compactDirectLabels(messages:any[], rows:any[], speakerLabel:(value:any
 function directToolPreview(tools:any[], raw:string) {
   const text=raw.trim();
   if(tools.length<24 || !text || text.length>220 || /[\r\n/\\]|https?:|www\.|[a-z]+_[a-z]+|BV[0-9a-z]+/i.test(text)) return;
-  // If an explicit operation is present, even after a greeting, skip discovery.
-  if(/查|搜|检索|筛选|匹配结果|素材库|找|看看|看一下|打开|读|联网|下载|转发|发来|传给|帮我发|帮我做|设个|设置|切换|拍照|自拍|收藏|网页|网站|网址|链接|邮件|备份|上传|安装|截图|订阅|整理|修改|移动|清理/.test(text) ||
+  // A conversational local keyword lookup can use the same prefix. Keep
+  // transfers, writes, ambiguous actions and guarded queries on their own path.
+  const localRead = /素材库/.test(text) && /检索/.test(text) &&
+    /关键词|关键字/.test(text) && !/发|写入|改|删|加到|导出|管理|分享|收集|做成|制作|生成|入库|更新|归档|移除|清空|替换|标记|同步/.test(text) &&
+    tools.some(t=>t?.type==="function" && t.function?.name==="gallery_search");
+  if((!localRead && /检索|匹配结果|素材库/.test(text)) ||
+     /查|搜|筛选|找|看看|看一下|打开|读|联网|下载|转发|发来|传给|帮我发|帮我做|设个|设置|切换|拍照|自拍|收藏|网页|网站|网址|链接|邮件|备份|上传|安装|截图|订阅|整理|修改|移动|清理/.test(text) ||
      /备忘|日历|报时|账单|余额|热搜|行情|使用量|用量|上网|最新|天气|新闻|价格|几点|日期|发给|发送|发个|发一|发张|给我发|提醒|闹钟|定时|日程|分钟后|小时后|叫醒|每天|取消|停止|启动|运行/.test(text) ||
      /文件|屏幕|电脑|系统|插件|状态|日志|故障|修复|自检|语音|唱|播放|视频|字幕|图片|照片|相册|图库|画|表情包|动图|空间|群聊|工具|记录下来|记住|保存|忘掉|删除|执行|任务|进度|接着做|照做|照办|上次那|重新来|再来一个|继续|换一张|b站|哔哩|qq|gif/i.test(text)) return;
   if(!/你好|早安|晚安|下午好|晚上好|早上好|在吗|哈喽|谢谢|辛苦|聊聊|聊天|心情|开心|难过|喜欢|觉得|想你|陪我|故事|笑话|文案|诗句|写一句|写一段|写个|写首|写成一行|只回|只写|还记得|你认为|为什么|怎么样|好不好|晚饭|早餐|午饭|有趣|无聊|累了|好累|睡觉|睡不着|好想|抱抱|安慰|鼓励|hello|^嗨/i.test(text))return;
   const deferred=new Set<string>();
   const preview=tools.map(t=>{
     const n=t?.function?.name;
-    if(t?.type!=="function" || typeof n!=="string" ||
+    if(t?.type!=="function" || typeof n!=="string" || directReadTool(n) ||
        !/^(?:(?:bilibili|gallery|games|qzone|surf|vision|draw|ear|gsv|image|pose|prompt|studio|video|voice|search|usage|qq_group)_[a-z0-9_]+|draw|paint|make_video|screen_view|computer_task|mouth_say|say_out_loud|self_portrait|selfie|snapshot|speak|media_understand)$/.test(n)) return t;
     deferred.add(n);
     return {type:"function",function:{name:n,description:"按需加载此工具，空参仅请求完整说明，不执行。",parameters:{type:"object",properties:{}}}};
   });
   if(deferred.size>=12 && JSON.stringify(preview).length<JSON.stringify(tools).length*0.85)
     return {tools:preview,deferred};
+}
+// Only full, unmodified registered definitions may skip discovery.
+function directReadTool(name:string) {
+  return name==="gallery_search" || name==="gallery_list" ||
+    name==="search_web" || name==="surf_read";
+}
+function conciseReadAnswer(text:string){
+  return /(?:一[个张幅条]|只选一).{0,14}(?:编号|[Ii][Dd]).{0,10}一句(?:话|理由|说明|推荐语)/.test(text) &&
+    !/不要|不用|不只|别|分别|每[张个]|多个|对比|详细|示例|翻译|逐[条个]|多行|另[外加]/.test(text);
 }
 function quickGroupProvider(provider: any, route: any, text: string) {
   if (route?.origin?.plugin !== "qq/group" || !/^qq-group(?:-[\w-]+)?$/.test(route.channel) ||

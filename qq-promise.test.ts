@@ -583,23 +583,23 @@ for(const mode of ["success","empty","denied","throw","normal"])test("QQ read-on
 
 for(const mode of ["chat","mixed","normal","task","memory","pending"])test("direct schema loading "+mode,async t=>{
  const f=await fixture(t,undefined,undefined,200000,true);
- const names=["gallery_search","remember_fact","other_plugin", ...Array.from({length:25},(_,i)=>"studio_sample"+i)];
+ const names=["gallery_manage","remember_fact","other_plugin", ...Array.from({length:25},(_,i)=>"studio_sample"+i)];
  for(const name of names)f.extra.set(name,()=>({ok:true,result:"sample"}));
  const msg=(n:number,text:string)=>({messageId:String(n),peer:"direct:20002",sender:"20002",text});
  let pending:any;
  f.behavior.model=async n=>{
-   if(n===1 && mode==="pending"){pending=f.handle.receive(msg(2,"另一个问题"));return invoke(1,"gallery_search");}
-   if(n===1 && mode==="mixed")return {text:"discard",toolCalls:[...invoke(1,"remember_fact").toolCalls,...invoke(2,"gallery_search").toolCalls]};
+   if(n===1 && mode==="pending"){pending=f.handle.receive(msg(2,"另一个问题"));return invoke(1,"gallery_manage");}
+   if(n===1 && mode==="mixed")return {text:"discard",toolCalls:[...invoke(1,"remember_fact").toolCalls,...invoke(2,"gallery_manage").toolCalls]};
    if(n===1 && mode==="memory")return invoke(n,"remember_fact");
-   if(mode==="normal" && n<=2)return invoke(n,"gallery_search");
+   if(mode==="normal" && n<=2)return invoke(n,"gallery_manage");
    return answer(mode==="pending"?"reply "+n:"final reply");
  };
  await f.handle.receive(msg(1,mode==="task"?"帮我打开文件夹":"你觉得今天的心情怎么样？"));
  await pending;
  const schema=(i:number,n:string)=>f.schemas[i].find(v=>v.function.name===n)?.function;
- assert.equal(!!schema(0,"gallery_search")?.description?.includes("按需加载"),mode!=="task");
+ assert.equal(!!schema(0,"gallery_manage")?.description?.includes("按需加载"),mode!=="task");
  for(const name of ["remember_fact","other_plugin"])assert.equal(schema(0,name).description,"test".repeat(150));
- if(["mixed","normal","pending"].includes(mode))assert.equal(schema(1,"gallery_search").description,"test".repeat(150));
+ if(["mixed","normal","pending"].includes(mode))assert.equal(schema(1,"gallery_manage").description,"test".repeat(150));
  assert.equal(f.effects(),["normal","memory"].includes(mode)?1:0);
  if(mode==="task"){
    assert.deepEqual(f.sends,["本轮没有取得可核实的完整结果，已停止重试。"]);
@@ -612,4 +612,31 @@ for(const mode of ["chat","mixed","normal","task","memory","pending"])test("dire
  }
  assert.deepEqual(f.sends,["final reply"]);
  assert.equal(f.requests.length,mode==="normal"?3:["chat","task"].includes(mode)?1:2);
+});
+
+for(const mode of ["gallery_search","gallery_list","search_web","surf_read","error","mixed","expand","chain"])test("direct read prefix "+mode,async t=>{
+ const f=await fixture(t,undefined,undefined,200000,true);
+ const called:string[]=[];
+ const hot=["gallery_search","gallery_list","search_web","surf_read"];
+ for(const name of [...hot,"gallery_manage",...Array.from({length:25},(_,i)=>"studio_sample"+i)])
+   f.extra.set(name,(args:any)=>{called.push(name);return mode==="error"?{ok:false,result:"failure"}:{ok:true,result:"read sample"};});
+ f.behavior.model=async n=>{
+   if(n===1 && mode==="mixed")return {text:"discard",toolCalls:[...invoke(1,"gallery_search").toolCalls,...invoke(2,"gallery_manage").toolCalls]};
+   if(n===1)return invoke(n,hot.includes(mode)?mode:"gallery_search");
+   if(n===2 && mode==="expand")return invoke(n,"gallery_manage");
+   if(n===2 && mode==="chain")return invoke(n,"gallery_list");
+   return answer("done");
+ };
+ await f.handle.receive({messageId:"1",peer:"direct:20002",sender:"20002",text:"还记得吗？在素材库里按关键词检索小猫，给我一个编号和一句理由。"});
+ assert.equal(JSON.stringify(f.requests[1]).includes("只选一个最合适"),["gallery_search","chain","expand"].includes(mode));
+ const schema=(i:number,name:string)=>f.schemas[i].find(v=>v.function.name===name).function;
+ for(const n of hot)assert.equal(schema(0,n).description,"test".repeat(150));
+ assert.match(schema(0,"gallery_manage").description,/按需加载/);
+ if(mode==="mixed"||mode==="error")assert.equal(schema(1,"gallery_manage").description,"test".repeat(150));
+ else assert.deepEqual(f.schemas[1],f.schemas[0]);
+ if(mode==="expand")assert.equal(schema(2,"gallery_manage").description,"test".repeat(150));
+ if(mode==="chain")assert.deepEqual(f.schemas[2],f.schemas[0]);
+ assert.deepEqual(called,mode==="mixed"?[]:mode==="chain"?["gallery_search","gallery_list"]:[hot.includes(mode)?mode:"gallery_search"]);
+ assert.deepEqual(f.sends,["done"]);
+ assert.equal(f.requests.length,["expand","chain"].includes(mode)?3:2);
 });

@@ -827,7 +827,7 @@ export class Sessions {
           };
           let summary = "收到了分享，但没能打开这条 B 站视频，暂时无法核实内容。";
           const sampledAt:number[]=[];let transfer:Record<string,number>|undefined;
-          const startMs=performance.now();let watchMs=0,visionMs=0,subtitleMs=0,visionEngine="unknown";
+          const startMs=performance.now();let watchMs=0,visionMs=0,subtitleMs=0,visionEngine="unknown",cloudReason="none",cloudMs=0,freeMiB=0;
           let pages = 0, cues = 0, frames = 0, recognized = 0;
           let stage="open";
           try {
@@ -1001,6 +1001,17 @@ export class Sessions {
                         images:selected.map(image=>({base64:Buffer.from(image.data).toString("base64"),mime:image.mimeType}))
                       },{signal:sig});
                       sig.throwIfAborted();
+                      const route=result?.route;
+                      if(route && typeof route.reason==="string" && /^(ok|timeout|network|other|http_[1-5][0-9]{2})$/.test(route.reason)){
+                        cloudReason=route.reason;
+                        if(Number.isSafeInteger(route.ms))cloudMs=route.ms;
+                        if(Number.isSafeInteger(route.freeMiB))freeMiB=route.freeMiB;
+                      }
+                      if(result?.engine==="memory_guard"||result?.engine==="unavailable"){
+                        visionEngine=result.engine;
+                        visionMs=Math.round(performance.now()-started)-watchMs;
+                        throw new Error("video vision unavailable");
+                      }
                       const desc=safeChannelDescription(typeof result==="string"?result:result?.text,selected);
                       if (usable(desc) && desc.trim() && !/图片未能识别|均未返回可用内容/.test(desc)) {
                         visual=desc.replace(/\s+/g," ").trim().slice(0,240); recognized=sampledAt.length||selected.length;
@@ -1011,7 +1022,7 @@ export class Sessions {
                     }
                   }
                 } catch { signal.throwIfAborted(); }
-                if (!visual) problem=frames?"取得了画面，但识别没有成功。":"没能取得视频画面。";
+                if (!visual) problem=visionEngine==="memory_guard"?"云端识图未完成，可用内存不足，已跳过本地识图。":frames?"取得了画面，但识别没有成功。":"没能取得视频画面。";
               } else problem="画面识别不可用。";
               if (!captions && !visual) summary=summary.replace("还没看画面，可以让我看一段画面。","").replace("，我还没有看到画面。","。")+problem;
               if ((captions || visual) && !input?.hasPending()) {
@@ -1038,7 +1049,7 @@ export class Sessions {
             if (deadline.aborted) summary="这次读取视频或整理字幕超时了，没有拿到可靠的总结。";
           }
           signal.throwIfAborted();
-          await execution?.write("bili_card_result",{audio,visionEngine,pages,cues,frames,recognized,sampledAt,transfer,watchMs,visionMs,subtitleMs,totalMs:Math.round(performance.now()-startMs),stage,timeout:deadline.aborted});
+          await execution?.write("bili_card_result",{audio,visionEngine,cloudReason,cloudMs,freeMiB,pages,cues,frames,recognized,sampledAt,transfer,watchMs,visionMs,subtitleMs,totalMs:Math.round(performance.now()-startMs),stage,timeout:deadline.aborted});
           if (!input || input.tryFinish()) { final=summary; break; }
           messages.push({role:"user",content:"【分享卡处理已中断】请处理补充消息，不自动重复读取。"});
           continue;

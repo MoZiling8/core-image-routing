@@ -640,3 +640,30 @@ for(const mode of ["gallery_search","gallery_list","search_web","surf_read","err
  assert.deepEqual(f.sends,["done"]);
  assert.equal(f.requests.length,["expand","chain"].includes(mode)?3:2);
 });
+
+for(const mode of ["search","read","plan","forbidden","wrong","empty","mixed"])test("chat web "+mode,async t=>{
+ const f=await fixture(t,undefined,undefined,200000,true);
+ const read=mode==="read"||mode==="wrong",url="https://example.org/article/";
+ const q=read?"聊聊这篇吧，请实际打开 "+url+" 读取正文，只告诉我作者。":"聊聊行星。请用通用搜索引擎实际搜一次土星，只给标题和网址，先不用打开。";
+ for(const key of ["search_web","surf_read","gallery_manage"])f.extra.set(key,()=>({ok:true,result:{status:"ok",data:{items:mode==="empty"?[]:[{title:"sample"}]}}}));
+ f.behavior.model=async n=>{
+   if(mode==="plan"&&n===1)return answer("搜一下土星");
+   if(n===(mode==="plan"?2:1)){
+     const r=invoke(n,read||mode==="forbidden"?"surf_read":"search_web");
+     r.toolCalls[0].arguments=JSON.stringify(read?{url:mode==="wrong"?url+"other":url}:{query:"土星"});
+     if(mode==="mixed")r.toolCalls.push(...invoke(2,"gallery_manage").toolCalls);
+     return r;
+   }
+   return answer(mode==="empty"?"没有找到匹配结果":"结果是 sample");
+ };
+ await f.handle.receive({messageId:"1",peer:"direct:20002",sender:"20002",text:q});
+ const rejected=["wrong","mixed","forbidden"].includes(mode);
+ assert.equal(f.effects(),rejected?0:1);assert.equal(f.sends.length,1);
+ assert.equal(f.requests.length,rejected?1:mode==="plan"?3:2);
+ assert.deepEqual(f.schemas[0].map(x=>x.function.name),["search_web","surf_read"]);
+ if(!rejected && mode!=="empty"){
+   assert.match(f.sends[0],/sample/);
+   assert.match(f.requests.at(-1)!.at(-1).content,/答复范围/);
+   assert.equal(JSON.stringify(f.requests.at(-1)).includes("标题和原始网址"),!read);
+ }
+});

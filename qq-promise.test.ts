@@ -255,12 +255,12 @@ for(const mode of ["normal","promise","blocked","empty","mixed","untrusted","rep
  else assert.match(f.sends[0],/从字幕看.*小猫/);
 });
 
-for(const mode of ["both","silent","failed","noFrames","plain","mixed"]) test("video evidence "+mode,async t=>{
- const f=await fixture(t,undefined,{describeImages:async()=>({text:mode==="failed"?"【第 1 张图片未能识别，云端和本地均未返回可用内容。】":"红色皮球"})});
+for(const mode of ["both","overview","silent","failed","noFrames","plain","mixed"]) test("video evidence "+mode,async t=>{
+ let question="";const f=await fixture(t,undefined,{describeImages:async(o:any)=>{question=o.question;return {text:mode==="failed"?"【第 1 张图片未能识别，云端和本地均未返回可用内容。】":"红色皮球"}}});
  f.extra.set("bilibili_open",{ok:true,result:{status:"ok",data:{videoRef:"test"}}});
  f.extra.set("bilibili_subtitles",{ok:true,result:{status:"ok",data:mode==="both"?{available:true,cues:[{text:"旁白测试"}]}:{available:false}}});
  f.extra.set("bilibili_watch",{ok:true,result:[]});
- if(mode!=="noFrames")f.behavior.toolMedia=[picture(12),picture(14)];
+ if(mode!=="noFrames")f.behavior.toolMedia=mode==="overview"?[{type:"text",text:JSON.stringify({coverage:{selectedTimes:[9,97,190]},images:[{frames:[{},{},{}]}]})},picture(12)]:[picture(12),picture(14)];
  f.behavior.model=async()=>answer(mode==="both"?"看见红色皮球。字幕提到“旁白测试”。他说「错引测试」。":"看见红色皮球");
  const raw=mode==="plain"?"https://www.bilibili.com/video/BV1234567890/":mode==="mixed"?"先别看 https://b23.tv/abc":cardText;
  const msg={...incoming("movie",raw),sender:"friend"};
@@ -269,7 +269,8 @@ for(const mode of ["both","silent","failed","noFrames","plain","mixed"]) test("v
  if(mode==="mixed"){assert.equal(f.effects(),0);return;}
  assert.equal(f.effects(),3);
  if(["failed","noFrames"].includes(mode)){assert.equal(f.requests.length,0);assert.doesNotMatch(f.sends[0],/从采样画面看/);return;}
- assert.equal(f.requests.length,1);assert.match(JSON.stringify(f.requests[0]),/红色皮球/);
+ assert.equal(f.requests.length,mode==="both"?1:0);assert.match(f.sends[0],/红色皮球/);
+ if(mode==="overview")assert.match(question,/9、97、190/);
  if(mode==="both"){assert.doesNotMatch(f.sends[0],/错引测试/);assert.match(f.sends[0],/旁白测试/);assert.match(f.sends[0],/画面和字幕/);assert.match(JSON.stringify(f.requests[0]),/旁白测试/);}
  else assert.match(f.sends[0],/没有可用字幕.*采样画面/);
 });

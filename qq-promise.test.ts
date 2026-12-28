@@ -537,6 +537,9 @@ test("direct prefix retains old content, current question and tools",async t=>{
  assert.equal(turn[0].role,"system");
  assert.equal(turn.filter(v=>v.role==="system").length,1);
  assert.match(JSON.stringify(turn),/first-marker/);
+ for(let i=1;i<=10;i++)assert.ok(turn.some(v=>v.role==="assistant" && v.content.endsWith("saved"+i)));
+ assert.equal(turn.filter(v=>v.role==="user" && v.content.endsWith("历史内容".repeat(1400))).length,10);
+ assert.match(JSON.stringify(turn),/同一用户|同源同日/);
  assert.match(turn.at(-2).content,/本轮参考资料/);
  assert.match(turn.at(-1).content,/what did I say first/);
  let calls=0;

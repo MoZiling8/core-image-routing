@@ -19,3 +19,24 @@ for(const input of ['请分析一下这个问题','请只回复答案，12×34�
 for(const [k,v] of Object.entries({origin:{plugin:'other'},channel:'qq',sender:'',peer:'direct:20001',account:'10002',messageId:null}))test('scope '+k,()=>assert.equal(choose(p,{...r,[k]:v},tag+'你好'),p));
 for(const [k,v] of Object.entries({model:'other',base_url:'https://example.org/v1',proxy_url:'https://example.org',protocol:'other'}))test('preserve '+k,()=>{const a={...p,[k]:v};assert.equal(choose(a,r,tag+'你好'),a)});
 for(const k of ['thinking','enable_thinking','reasoning','reasoning_effort','response_format','extra_body'])test('explicit '+k,()=>{const a={...p,parameters:{[k]:true}};assert.equal(choose(a,r,tag+'你好'),a)});
+const {quickDirectProvider:direct,directWindow}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(body+'\nexport {quickDirectProvider,directWindow}')).toString('base64'));
+const d={...r,channel:'qq',peer:'direct:30001',origin:{plugin:'qq'}};
+for(const msg of ['你好！','在吗？','谢谢你','晚安','私聊响应测试，收到请只回「示例123」。','请只回复“收到”','仅输出"OK"']) test('direct '+msg,()=>{
+ assert.deepEqual(direct(p,d,msg),{...p,parameters:{temperature:0.7,enable_thinking:false}})
+});
+for(const msg of ['你好，查询图库','你好！\n在吗？','在吗？帮查新闻','继续','好','收到','好的','帮我定个提醒','请只回复答案','发语音说你好','查一下你的运行状态','看看上面的网站','分析这张图','私聊测试，请只回「A」或「B」','他说只回「你好」','明天只回「早安」','帮我算2+2','你叫什么名字','[引用]谢谢','查看文件','请只发「你好」','请只回「OK」然后查一下','查完只回「OK」','只回「https://example.org」','请只回复「2+3」','请只回复「@某人」','别再重复了'])test('default '+msg,()=>assert.equal(direct(p,d,msg),p));
+for(const [k,v] of Object.entries({origin:{plugin:'other'},channel:'qq-group',sender:'',peer:'direct:10002',account:d.sender,messageId:null,images:[{}]}))test('private scope '+k,()=>assert.equal(direct(p,{...d,[k]:v},'你好'),p));
+for(const opts of [{model:'other'},{base_url:'https://example.org/v1'},{parameters:{enable_thinking:true}},{parameters:{thinking:{type:'enabled'}}},{parameters:{reasoning_effort:'high'}},{proxy_url:'https://example.org'}])test('keep '+JSON.stringify(opts),()=>{const a={...p,...opts};assert.equal(direct(a,d,'你好'),a)});
+test('larger greeting window, keep short histories',()=>{
+ const msg='请只回复「OK」';
+ assert.notEqual(direct(p,d,msg),p);
+ assert.equal(directWindow(msg,60,24001),6000);
+ assert.equal(directWindow('你好',60,99999),12000);
+ assert.equal(directWindow(msg,16,99999),0);
+ assert.equal(directWindow(msg,20,24000),0);
+});
+const workBody=src.slice(src.indexOf('function galleryCountQuery('),src.indexOf('type WorkKind='));
+const {requestedWork:work,galleryCountQuery:count}=await import('data:text/javascript;base64,'+Buffer.from(stripTypeScriptTypes(workBody+'\nexport {requestedWork,galleryCountQuery}')).toString('base64'));
+for(const q of ['你好，帮我实际调用图库工具查一下目前总共有多少张图片，只报总数，不发图，不修改。','查询图库总数','你好，请统计一下图库里有多少张照片？','图库里有多少张图'])test('gallery count '+q,()=>{assert.equal(count(q),true);assert.equal(work(q),'gallery')});
+for(const q of ['你好','不用查图库总数','不要查询图库总数','你觉得图库应该有多少张图片','明天提醒我查图库总数','查询图库总数后删除图片','图库里有多少张猫图','请只回「图库总数」','示例：查询图库总数','如果查询图库总数会怎样','统计图库里已归档的图片数量','你好，查一下图库总数并发一张照片'])test('no aggregate '+q,()=>assert.equal(count(q),false));
+test('greeting prefix preserves normal lookup',()=>{assert.equal(work('你好，查一下今天的新闻'),'search');assert.equal(work('你好，不要查今天的新闻'),undefined)});

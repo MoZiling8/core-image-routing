@@ -1,6 +1,6 @@
 {
   "module": "core-image-routing",
-  "version": "2026.12.28.17",
+  "version": "2026.12.29.1",
   "files": [
     {
       "source": "core-index.ts",
@@ -25,8 +25,10 @@
     {
       "source": "core-session.ts",
       "path": "core/session.ts",
-      "sha256": "6bd3c832b0de8d39c2b5da7a85913bfbd6db7b880927c2cbc2793db803138000",
+      "sha256": "a090889ce61566071d06934c78ced8536fd00a0c593037397e20877e05b6a319",
       "accept": [
+        "a090889ce61566071d06934c78ced8536fd00a0c593037397e20877e05b6a319",
+        "20759346fe20894c2892a087bb22d2786f6a27fafa216e6b461e09f1646436dd",
         "6bd3c832b0de8d39c2b5da7a85913bfbd6db7b880927c2cbc2793db803138000",
         "03950cf6f5eb54e238890a95d07c8f8c74a557adb6be26b8e340eb2ce5a72b2a",
         "291b83c9ed93ce36bb5bbda5a05e753e20a5b51351afd1f7181878e73f69b03d",
@@ -93,11 +95,12 @@
       "source": "plugin-process.ts",
       "path": "core/plugin-process.ts",
       "accept": [
+        "0013fc70b0e81d23bf8520f8c4d43ec1b4fc175de92f18edfb1ca8d7d46cf86a",
         "686af457c79413b0b4c6e19577f0285b7d011bc84699057c259ae56d3cf4d221",
         "ecb8b4ee194f8409ce85482462f5ff536b59d5152f09e8a87af64b7dfcbd3aa2"
       ],
       "create": false,
-      "sha256": "686af457c79413b0b4c6e19577f0285b7d011bc84699057c259ae56d3cf4d221"
+      "sha256": "0013fc70b0e81d23bf8520f8c4d43ec1b4fc175de92f18edfb1ca8d7d46cf86a"
     },
     {
       "source": "runtime.ts",
@@ -193,8 +196,9 @@
     {
       "source": "core-channels.ts",
       "path": "core/channels.ts",
-      "sha256": "892fd0e71490eed7b4f7dddcc268537323d4838cae25f5a684a160de3e8943e7",
+      "sha256": "40323041abb847e2e973c6fb6700470e1222b5f6891f03b63ceb1daa18b71349",
       "accept": [
+        "40323041abb847e2e973c6fb6700470e1222b5f6891f03b63ceb1daa18b71349",
         "892fd0e71490eed7b4f7dddcc268537323d4838cae25f5a684a160de3e8943e7",
         "65455bb790f706913133434739dd8917c6650aa292f81d9d45bbc8b57238630b"
       ],

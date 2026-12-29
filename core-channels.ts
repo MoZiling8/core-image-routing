@@ -407,10 +407,11 @@ export class Channels {
       else operations.delete(id);
     });
   }
-  // qq_say has already sent the actual media. Never queue the transcript for transport.
-  private async voiceReceipt(id: string, route: ChannelRoute, receipt: Receipt, turn?: ToolTurn) {
+  // The QQ media tool has already delivered the reply. Never queue the transcript for transport.
+  private async mediaReceipt(id: string, route: ChannelRoute, receipt: Receipt, turn?: ToolTurn) {
     if (receipt.direction !== "in" || route.channel !== "qq" || !turn ||
-        !("confirmedQQVoice" in turn) || turn.confirmedQQVoice !== route.messageId) return;
+        !route.messageId || !(("confirmedQQVoice" in turn && turn.confirmedQQVoice === route.messageId) ||
+          ("confirmedQQGallery" in turn && turn.confirmedQQGallery === route.messageId))) return;
     const sent: Receipt = { ...receipt, status: "sent", sent_at: new Date().toISOString() };
     await this.save(id, route, sent);
     return this.result(id, sent);
@@ -521,7 +522,7 @@ export class Channels {
           return this.result(id, receipt);
         }
       }
-      const spoken = await this.voiceReceipt(id, route, receipt, turn);
+      const spoken = await this.mediaReceipt(id, route, receipt, turn);
       if (spoken) return spoken;
       // A reply addressed to the user is conversation, even if temporary tools informed it.
       receipt = { ...receipt, status: "generated", text: response, ...(turn?.transient ? { private_errors: true } : {}) };
@@ -612,7 +613,7 @@ export class Channels {
             toolTurn = turn;
             failureStage = "生成或会话记录阶段";
             const response = await generate(message.text);
-            const spoken = await this.voiceReceipt(id, route, receipt, turn);
+            const spoken = await this.mediaReceipt(id, route, receipt, turn);
             if (spoken) return spoken;
             receipt = { ...receipt, status: "generated", text: response, ...(turn.transient ? { private_errors: true } : {}) };
             failureStage = "回复回执保存阶段";

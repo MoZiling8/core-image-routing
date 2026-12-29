@@ -54,7 +54,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
-    entries: new Map<string,any>([["gallery_search",{origin:{plugin:"gallery"}}],["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
+    entries: new Map<string,any>([["qq_send_gallery",{origin:{plugin:"qq"}}],["gallery_search",{origin:{plugin:"gallery"}}],["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name,...(extra.size>=24?{description:"test".repeat(150)}:{})}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string,args:any) => { effects++; if(typeof extra.get(name)==="function")return extra.get(name)(args);return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -666,4 +666,31 @@ for(const mode of ["search","read","plan","forbidden","wrong","empty","mixed"])t
    assert.match(f.requests.at(-1)!.at(-1).content,/答复范围/);
    assert.equal(JSON.stringify(f.requests.at(-1)).includes("标题和原始网址"),!read);
  }
+});
+
+for(const mode of ["ok","blocked","repeat","plan","wrong","retry"])test("private gallery caption "+mode,async t=>{
+ const f=await fixture(t);
+ f.extra.set("gallery_search",resultOk);
+ f.extra.set("qq_send_gallery",{ok:true,result:{confirmed:mode!=="blocked",status:mode==="blocked"?"blocked":"sent"}});
+ const plan=answer(mode==="ok"?"先从图库里确认那张图🐳":"先从图库里实际找出那张图");
+ f.behavior.model=async n=>[plan,mode==="plan"?plan:invoke(2,"gallery_search"),{text:"",toolCalls:[{id:"c3",name:"qq_send_gallery",arguments:JSON.stringify({userId:mode==="wrong"?"other":"friend",retry:mode==="retry"})}]},
+   mode==="repeat"?invoke(4,"qq_send_gallery"):answer(mode==="blocked"?"没有发送成功，未能确认。":"已经发给你了。")][n-1];
+ await f.handle.receive(incoming("caption","莉莉，把早上那张猫的原图，从图库里找出来，配上一句早安文字一起发给我吧，发一次就好。"));
+ assert.equal(f.effects(),mode==="plan"?0:mode==="wrong"||mode==="retry"?1:2);
+ assert.equal(f.sends.length,1);
+ assert.doesNotMatch(f.sends[0],/先从图库/);
+ if(mode==="ok")assert.match(f.sends[0],/已经发给/);
+ if(mode==="blocked")assert.doesNotMatch(f.sends[0],/已经发给/);
+});
+
+for(const mode of ["sent","partial","question"])test("caption receipt "+mode,async t=>{
+ const f=await fixture(t);
+ const parts=[{type:"text",text:"早安"},{type:"image",id:"a".repeat(64)}];
+ f.extra.set("qq_send_gallery",{ok:true,result:{userId:"friend",duplicate:false,status:"sent",confirmed:true,
+   parts:parts.map((p,i)=>({...p,state:i&&mode==="partial"?"failed":"sent",messageId:String(i+1)}))}});
+ f.behavior.model=async n=>n===1?{text:"",toolCalls:[{id:"c1",name:"qq_send_gallery",arguments:JSON.stringify({userId:"friend",parts})}]}:answer("说明文字");
+ await f.handle.receive(incoming("caption","从图库找张猫图配上早安发给我"+(mode==="question"?"，然后告诉我原因":"")));
+ assert.equal(f.effects(),1);
+ assert.equal(f.sends.length,mode==="sent"?0:1);
+ assert.equal(f.requests.length,mode==="sent"?1:2);
 });

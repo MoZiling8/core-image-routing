@@ -721,3 +721,22 @@ for(const mode of ["plan","false","failure","empty","mixed","unknown"])test("com
  assert.equal(f.effects(),mode==="unknown"?0:2);assert.ok(f.requests.length<=2);
  if(mode!=="false")assert.doesNotMatch(f.sends[0],/马上去搜|已经全部完成/);
 });
+
+for(const mode of ["both","blocked","negative","links"])test("pair video "+mode,async t=>{
+ const f=await fixture(t,undefined,{describeImages:async()=>({text:"画面有蓝色按钮"})});
+ const send=(messageId:string,text:string)=>f.handle.receive({...incoming(messageId,text),sender:"friend"});
+ const a="https://www.bilibili.com/video/BV1234567890",b="https://www.bilibili.com/video/BV0987654321";
+ f.extra.set("bilibili_search",({query}:any)=>({ok:true,result:{items:[{title:query+"：简介 123字节",url:query==="甲程序"?a:b}]}}));
+ const opened:string[]=[];
+ f.extra.set("bilibili_open",({target}:any)=>{opened.push(target);return mode==="blocked"&&target===b?{ok:false}:{ok:true,result:{status:"ok",data:{videoRef:target}}}});
+ f.extra.set("bilibili_subtitles",{ok:true,result:{status:"ok",data:{available:true,cues:[{text:"功能演示 321字节"}]}}});
+ f.extra.set("bilibili_watch",{ok:true,result:[]});
+ f.behavior.toolMedia=[picture(12),picture(14)];
+ f.behavior.model=async()=>answer("功能演示有差异。容量321字节。参数678个。");
+ if(mode!=="links")await send("find","去B站看看甲程序和乙程序");
+ await send("watch",mode==="links"?"分别看一下这两个视频 "+a+" "+b:(mode==="negative"?"不要":"")+"把甲程序和乙程序这两个视频都实际看一下");
+ if(mode==="negative"){assert.deepEqual(opened,[]);return;}
+ assert.deepEqual(opened,[a,b]);assert.match(f.sends.at(-1)!,/蓝色按钮/);assert.doesNotMatch(f.sends.at(-1)!,/321字节|678个/);
+ await send("compare","再对比一下这两个语音模型");
+ assert.equal(opened.length,2);assert.match(f.sends.at(-1)!,mode==="blocked"?/不足/:/未实测音质/);
+});

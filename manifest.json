@@ -1,6 +1,6 @@
 {
   "module": "core-image-routing",
-  "version": "2027.1.1.1",
+  "version": "2027.1.1.2",
   "files": [
     {
       "source": "core-index.ts",
@@ -25,8 +25,10 @@
     {
       "source": "core-session.ts",
       "path": "core/session.ts",
-      "sha256": "ccae3856ceaf0730aa61d9f97180f0878017acbc4efb1f7b9d3129557d824c3d",
+      "sha256": "a77e38fd699a74ece1de7c8bcf9a04f0b68dd503e782b5e8acbce2ffdce245ae",
       "accept": [
+        "a77e38fd699a74ece1de7c8bcf9a04f0b68dd503e782b5e8acbce2ffdce245ae",
+        "26b7ef8d2591813b897f555785de789119152300b90560dda07d93322ec5444a",
         "ccae3856ceaf0730aa61d9f97180f0878017acbc4efb1f7b9d3129557d824c3d",
         "a090889ce61566071d06934c78ced8536fd00a0c593037397e20877e05b6a319",
         "20759346fe20894c2892a087bb22d2786f6a27fafa216e6b461e09f1646436dd",

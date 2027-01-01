@@ -837,8 +837,8 @@ for(const mode of ["screen","unsafe","lecture","timeout","bad-times","craft","re
  if(mode!=="bad-times"){
    const evidence=JSON.parse(f.requests.at(-1)!.at(-1).content);
    assert.equal(evidence.description,"样例简介，Alpha 快速响应，Beta 耗时 25 秒。");assert.deepEqual(evidence.times,times);
-   if(mode==="closeup"){assert.doesNotMatch(evidence.frames,/红桃8|方块3/);assert.match(f.sends[0],/红桃和方块/);return;}
-   if(mode==="reaction"){assert.match(question,/不推断情绪/);assert.match(f.requests[0][0].content,/不猜情绪/);return;}
+   if(mode==="closeup"){assert.match(evidence.frames,/红桃8与方块3/);assert.match(f.sends[0],/红桃8和方块3/);return;}
+   if(mode==="reaction"){assert.match(question,/不猜情绪/);assert.match(question,/不要描述拼图布局/);assert.match(f.requests[0][0].content,/没拍到不代表没有/);assert.match(f.requests[0][0].content,/不猜情绪/);return;}
    assert.match(evidence.frames,/零篇.*Example-12/);if(!lecture){assert.doesNotMatch(evidence.frames,/Example-0/);assert.match(evidence.exchange,/查到几篇/);assert.doesNotMatch(evidence.exchange,/配图说明/);}assert.deepEqual(f.schemas.at(-1),[]);
    if(lecture)assert.match(evidence.captionSummary,/核对来源/);
  }

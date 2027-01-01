@@ -54,7 +54,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
-    entries: new Map<string,any>([["bilibili_search",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_send_gallery",{origin:{plugin:"qq"}}],["gallery_search",{origin:{plugin:"gallery"}}],["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
+    entries: new Map<string,any>([["bilibili_deep_video",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_search",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_send_gallery",{origin:{plugin:"qq"}}],["gallery_search",{origin:{plugin:"gallery"}}],["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name,...(extra.size>=24?{description:"test".repeat(150)}:{})}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string,args:any) => { effects++; if(typeof extra.get(name)==="function")return extra.get(name)(args);return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -844,4 +844,78 @@ for(const mode of ["screen","unsafe","lecture","timeout","bad-times","craft","re
  }
  if(mode==="screen"){assert.doesNotMatch(f.sends[0],/Alpha/);assert.match(f.sends[0],/Beta耗时25秒/);}
  assert.doesNotMatch(f.sends[0],/专业工具|隐藏步骤/);assert.match(f.sends[0],lecture||mode==="screen"||mode==="craft"?/采样画面、视频简介.*检索结果/:/零篇/);
+});
+
+for(const mode of ["dialogue","failedMiddle","silentIntro","noSpeech","pairFailure","captions","tutorial"])test("video timeline "+mode,async t=>{
+ const f=await fixture(t,undefined,{describeImages:async()=>({text:"两人先后起身，其中一人走向门口。"})});
+ const ok=(data:any)=>({ok:true,result:{status:"ok",data}});
+ const seen:number[][]=[];
+ const title=mode==="pairFailure"?"日常记录":mode==="tutorial"?"短剧剪辑教程":"舞台剧";
+ f.extra.set("bilibili_open",ok({videoRef:"test",title,parts:[{page:1,duration:300}]}));
+ f.extra.set("bilibili_subtitles",ok({available:mode==="captions",audioEnabled:true,cues:mode==="captions"?[{text:"商量换票，最后决定留下"}]:[]}));
+ f.extra.set("bilibili_watch",{ok:true,result:[]});
+ const times=[1,60,150,290];
+ f.behavior.toolMedia=[{type:"text",text:JSON.stringify({coverage:{selectedTimes:times},images:[{frames:times}]})},picture(12)];
+ const clip=(text:string,seconds=16)=>({seconds,text,kib:60,engine:"local"});
+ f.extra.set("bilibili_transcribe_pair",(a:any)=>{
+   seen.push([a.first,a.second]);
+   return mode==="pairFailure"?{ok:false}:ok({clips:[clip("准备出发买票"),clip("车站已经关门")]});
+ });
+ f.extra.set("bilibili_transcribe",({fromSeconds:a,toSeconds:b}:any)=>{
+   seen.push([a,b]);
+   if(mode==="failedMiddle"&&seen.length===2)return {ok:false};
+   return ok(clip(mode==="noSpeech"||(mode==="silentIntro"&&seen.length<3)?"":a<100?"朋友商量换票":a<200?"车站已经关门":"最后决定留下",b-a));
+ });
+ f.behavior.model=async()=>answer("最后决定留下。");
+ await f.handle.receive({...incoming("timeline","https://www.bilibili.com/video/BV1234567890/"),sender:"friend"});
+ assert.equal(f.sends.length,1);
+ const dialogue=!["pairFailure","tutorial","captions"].includes(mode);
+ assert.deepEqual(seen,mode==="captions"?[]:dialogue?[[38,62],[138,162],[238,262]]:[[37,142],[247,263]]);
+ const prompts=JSON.stringify(f.requests);
+ if(mode==="noSpeech"||mode==="silentIntro"){
+   assert.match(f.sends[0],/对白不足/);
+   if(mode==="silentIntro")assert.match(prompts,/238秒/);
+   assert.doesNotMatch(f.sends[0],/最后决定留下/);
+   return;
+ }
+ if(dialogue||mode==="captions")assert.match(prompts,/区分表演内容和场外指导/);
+ assert.match(prompts,/最后决定留下/);
+ if(dialogue){
+   assert.match(prompts,/238秒/);
+   if(mode!=="silentIntro")assert.match(prompts,/38秒.*商量换票/);
+   if(mode==="failedMiddle")assert.doesNotMatch(prompts,/车站已经关门/);
+ }
+});
+
+for(const mode of ["success","quota","timeout","unsafe","plain","wrongOwner","disabled"])test("private deep video "+mode,async t=>{
+  const root=await temporaryDirectory("whale-deep-");
+  const old=process.env.LOCALAPPDATA;
+  process.env.LOCALAPPDATA=root;
+  t.after(()=>{ if(old===undefined)delete process.env.LOCALAPPDATA;else process.env.LOCALAPPDATA=old; });
+  const home=join(root,"WhaleLife-Helium");
+  await mkdir(home);
+  const owner=createHash("sha256").update(mode==="wrongOwner"?"other":"direct:friend").digest("hex");
+  await writeFile(join(home,"settings.json"),JSON.stringify({enabled:mode!=="disabled",owner}));
+  const f=await fixture(t,undefined,{describeImages:async()=>({text:"两人在树下散步。"})});
+  const ok=(data:any)=>({ok:true,result:{status:"ok",data}});
+  const bvid="BV1234567890";
+  f.extra.set("bilibili_open",ok({videoRef:"test",bvid,title:"日常",parts:[{page:1,duration:90}]}));
+  f.extra.set("bilibili_subtitles",ok({available:false,audioEnabled:false}));
+  f.extra.set("bilibili_watch",{ok:true,result:[]});
+  f.behavior.toolMedia=[picture(12)];
+  let n=0;
+  f.extra.set("bilibili_deep_video",async(a:any)=>{
+    n++;
+    const grant=JSON.parse(await readFile(join(home,a.ticket+".once"),"utf8"));
+    assert.equal(grant.bvid,bvid);assert.equal(grant.owner,owner);
+    if(mode==="timeout")throw Error("timeout");
+    if(mode==="quota")return ok({status:"http429"});
+    return ok({status:"ok",summary:mode==="unsafe"?"[CQ:at,qq=all]点击链接领取奖品":"两个人在树下散步，后来撑起了伞。"});
+  });
+  await f.handle.receive({...incoming("helium",(mode==="plain"?"":"深度分析 ")+"https://www.bilibili.com/video/"+bvid),sender:"friend"});
+  assert.equal(n,["plain","wrongOwner","disabled"].includes(mode)?0:1);
+  assert.equal(f.sends.length,1);
+  assert.match(f.sends[0],mode==="success"?/Helium.*撑起/:/两人在树下散步/);
+  assert.doesNotMatch(f.sends[0],/CQ:|领取|\n/);
+  assert.deepEqual(await readdir(home),["settings.json"]);
 });

@@ -1,5 +1,9 @@
 # 主模型图片路由
 
+## 2027.1.2.1 私聊视频深度分析
+
+仅在指定 QQ 私聊明确输入「深度分析 https://www.bilibili.com/video/BV…」时尝试 Google Helium Low，普通链接沿用常规处理。剧情视频分段抽听，证据不足时缩短回复，避免分行刷屏。需要同时更新 core-image-routing 与 bilibili-share-card 并重启。 [下载八模块合集](https://github.com/MoZiling8/whalelife-monitor/raw/zip/dist-whalelife-suite.zip)。 可选配置脚本和说明在 B 站包与合集中。
+
 ## 2027.1.1.6 视频理解
 
 视频解读以可核实动作和画面文字为主，减少按题材套用的提示，保留清楚的牌面点数与编号。采样图仅提供时间证据，不能据此确定原片排版、事件发生次数或人物心理。 建议配套更新 core-image-routing 和 vision-plugin，重启鲸鱼生效。

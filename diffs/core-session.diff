@@ -1,8 +1,8 @@
 diff --git a/originals/core-session.orig.ts b/core-session.ts
-index eb88129..bd23d02 100644
+index eb88129..1b95761 100644
 --- a/originals/core-session.orig.ts
 +++ b/core-session.ts
-@@ -1,921 +1,2557 @@
+@@ -1,921 +1,2568 @@
 -/*! Copyright (c) 2026 iinukami and contributors.
 - * SPDX-License-Identifier: AGPL-3.0-only
 - * Additional terms under AGPLv3 Section 7: see LICENSE-ADDITIONAL.
@@ -2264,8 +2264,7 @@ index eb88129..bd23d02 100644
 -          if (channelPictures.length && echoesPictures(error instanceof Error ? error.message : String(error)))
 -            throw Error("模型返回了原始图片数据，已停止本轮");
 -          throw error;
-+          if(reply.text && !input?.hasPending()) stream?.push(reply.text);
-         }
+-        }
 -        if (channelPictures.length) {
 -          if (echoesPictures(JSON.stringify(reply))) throw Error("模型返回了原始图片数据，已停止本轮");
 -          if (describePictures && reply.toolCalls.length) {
@@ -2274,6 +2273,37 @@ index eb88129..bd23d02 100644
 -              if (executedToolIds.has(call.id) || batch.has(call.id))
 -                throw Error("模型重复返回已处理的工具调用 ID，本轮已停止；请核对先前的工具回执");
 -              batch.add(call.id);
+-            }
+-          }
+-          if (reply.text) (stream?.push ?? onChunk)(reply.text);
++          if(reply.text && !input?.hasPending()) stream?.push(reply.text);
+         }
+-        // Structured calls are authoritative, even when the provider also
+-        // supplied literal markup in content. Never construct calls from text.
+-        if (reply.toolCalls.length) stream?.flushUnclassified();
+-        await execution?.write("model_result", { round: turn.round, elapsed_ms: Date.now() - modelStarted,
+-          usage: reply.usage, tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length });
+-        measured = requestUsage(reply.usage, p.provider, limit.tokens);
+-        if (contextScope && measured) measured.context_scope = contextScope;
+-        if (engine) await engine.usage(id, "chat", reply.usage);
+-        requestSignal.throwIfAborted();
+-        if (!reply.toolCalls.length) {
+-          // Seal synchronously after the last await. Unsent candidates never enter history.
+-          if (input && !input.tryFinish()) {
+-            stream?.flushUnclassified();
+-            // 这段回复不会进存档，界面上也得撤掉，否则刷新前后不一致
+-            input.notifyReset();
+-            continue;
+-          }
+-          final = reply.text;
+-          if (typeof final !== "string" || !final.trim())
+-            throw new EmptyModelResponseError(reply.finish_reason,
+-              typeof reply.reasoning_content === "string" && !!reply.reasoning_content.trim());
+-          if (stream) {
+-            final = stream.finish(reply.text, offeredNames);
+-            if (final !== reply.text) {
+-              if (!transient && !turn.transient) originalProtocolReply = reply.text;
+-              logger.warn("模型在正文中返回了工具调用标记", { session: id, round: turn.round });
 -            }
 +        if (describePictures && reply.toolCalls.length) {
 +          const batch = new Set<string>();
@@ -2397,36 +2427,6 @@ index eb88129..bd23d02 100644
 +            diagnosticStopped = true; await execution?.write("promise_stop", { round: turn.round });
 +            reply = { ...reply, toolCalls: [], text: "检查已停止，未能完成全部核实。我没有重复执行。"};
            }
--          if (reply.text) (stream?.push ?? onChunk)(reply.text);
--        }
--        // Structured calls are authoritative, even when the provider also
--        // supplied literal markup in content. Never construct calls from text.
--        if (reply.toolCalls.length) stream?.flushUnclassified();
--        await execution?.write("model_result", { round: turn.round, elapsed_ms: Date.now() - modelStarted,
--          usage: reply.usage, tool_calls: reply.toolCalls.length, final_reply: !reply.toolCalls.length });
--        measured = requestUsage(reply.usage, p.provider, limit.tokens);
--        if (contextScope && measured) measured.context_scope = contextScope;
--        if (engine) await engine.usage(id, "chat", reply.usage);
--        requestSignal.throwIfAborted();
--        if (!reply.toolCalls.length) {
--          // Seal synchronously after the last await. Unsent candidates never enter history.
--          if (input && !input.tryFinish()) {
--            stream?.flushUnclassified();
--            // 这段回复不会进存档，界面上也得撤掉，否则刷新前后不一致
--            input.notifyReset();
--            continue;
--          }
--          final = reply.text;
--          if (typeof final !== "string" || !final.trim())
--            throw new EmptyModelResponseError(reply.finish_reason,
--              typeof reply.reasoning_content === "string" && !!reply.reasoning_content.trim());
--          if (stream) {
--            final = stream.finish(reply.text, offeredNames);
--            if (final !== reply.text) {
--              if (!transient && !turn.transient) originalProtocolReply = reply.text;
--              logger.warn("模型在正文中返回了工具调用标记", { session: id, round: turn.round });
--            }
--          }
 -          break;
 -        }
 -        // Quoted history does not make Google's function-call signature a reasoning_content field.
@@ -2908,7 +2908,10 @@ index eb88129..bd23d02 100644
 +       row.origin?.channel!=="qq" || row.origin.plugin!=="qq" ||
 +       typeof row.content!=="string" || typeof m.content!=="string" || !m.content.endsWith(row.content)){
 +      reset(); continue;
-+    }
+     }
+-    };
+-    return diagnostics?.enabled ? diagnostics.run({ execution_id: execution?.id ?? randomUUID(), session_id: id,
+-      purpose: "chat", relation_verified: true, ...(route?.origin?.plugin ? { plugin_id: route.origin.plugin } : {}) }, observed) : observed();
 +    const user=m.role==="user";
 +    const who=user && row.speaker ? speakerLabel(row.speaker,"") : "";
 +    const head=m.content.slice(0,m.content.length-row.content.length);
@@ -2921,10 +2924,7 @@ index eb88129..bd23d02 100644
 +    if(key!==source || age>=12 || (who && speaker && speaker!==who)){
 +      if(!match){reset();continue;}
 +      source=key; speaker=who; age=1; continue;
-     }
--    };
--    return diagnostics?.enabled ? diagnostics.run({ execution_id: execution?.id ?? randomUUID(), session_id: id,
--      purpose: "chat", relation_verified: true, ...(route?.origin?.plugin ? { plugin_id: route.origin.plugin } : {}) }, observed) : observed();
++    }
 +    age++;
 +    const stamp=match ? "【同源同日 "+match[2]+"】\n" : "";
 +    const author=who && who===speaker ? "【同一用户】\n" : who;
@@ -3119,6 +3119,17 @@ index eb88129..bd23d02 100644
 +      if (v.edgeFirst === true) {
 +        details.push(v.edgeOnline === true ? "Edge 语音接口可连接" : "Edge 语音接口待核实");
 +        if (v.defaultVoice === "zh-CN-XiaoxiaoNeural") details.push("默认音色为晓晓，未试播");
++        if (v.localTiers) {
++          const {zip,green} = v.localTiers;
++          details.push("Breeze 保留手动使用");
++          if (zip === "running") details.push("ZipVoice 进程运行中");
++          else if (zip === "standby") details.push("ZipVoice 按需待机");
++          else if (zip === "cooldown") details.push("ZipVoice 暂时退避，稍后再试");
++          else pending.add("ZipVoice 文件待核实");
++          if (green === "installed") details.push("绿豆兜底文件在位，未试播");
++          else pending.add("绿豆兜底文件待核实");
++          continue;
++        }
 +        const backup = v.breezeStatus;
 +        if (backup === "ready") details.push("本机备用语音在线");
 +        else if (backup === "standby") details.push("本机备用语音待机");

@@ -2210,6 +2210,17 @@ function checkReport(e: Awaited<ReturnType<typeof checkEvidence>>, probes: Map<s
       if (v.edgeFirst === true) {
         details.push(v.edgeOnline === true ? "Edge 语音接口可连接" : "Edge 语音接口待核实");
         if (v.defaultVoice === "zh-CN-XiaoxiaoNeural") details.push("默认音色为晓晓，未试播");
+        if (v.localTiers) {
+          const {zip,green} = v.localTiers;
+          details.push("Breeze 保留手动使用");
+          if (zip === "running") details.push("ZipVoice 进程运行中");
+          else if (zip === "standby") details.push("ZipVoice 按需待机");
+          else if (zip === "cooldown") details.push("ZipVoice 暂时退避，稍后再试");
+          else pending.add("ZipVoice 文件待核实");
+          if (green === "installed") details.push("绿豆兜底文件在位，未试播");
+          else pending.add("绿豆兜底文件待核实");
+          continue;
+        }
         const backup = v.breezeStatus;
         if (backup === "ready") details.push("本机备用语音在线");
         else if (backup === "standby") details.push("本机备用语音待机");

@@ -887,7 +887,7 @@ for(const mode of ["dialogue","failedMiddle","silentIntro","noSpeech","pairFailu
  }
 });
 
-for(const mode of ["success","quota","timeout","unsafe","plain","wrongOwner","disabled"])test("private deep video "+mode,async t=>{
+for(const mode of ["success","quota","timeout","unsafe","plain","wrongOwner","disabled","genre","optOut","lesson","question","local","limited","caption","short"])test("private deep video "+mode,async t=>{
   const root=await temporaryDirectory("whale-deep-");
   const old=process.env.LOCALAPPDATA;
   process.env.LOCALAPPDATA=root;
@@ -895,27 +895,29 @@ for(const mode of ["success","quota","timeout","unsafe","plain","wrongOwner","di
   const home=join(root,"WhaleLife-Helium");
   await mkdir(home);
   const owner=createHash("sha256").update(mode==="wrongOwner"?"other":"direct:friend").digest("hex");
-  await writeFile(join(home,"settings.json"),JSON.stringify({enabled:mode!=="disabled",owner}));
-  const f=await fixture(t,undefined,{describeImages:async()=>({text:"两人在树下散步。"})});
+  await writeFile(join(home,"settings.json"),JSON.stringify({enabled:mode!=="disabled",autoVideo:mode!=="optOut",owner}));
+  const f=await fixture(t,undefined,{describeImages:async()=>({text:mode==="limited"?"室内排练。左边的人先低头。- 44.5秒：男坐长凳。女持黑伞。后来两个人一起笑。她显然生气了。":"两人在树下散步。"})});
   const ok=(data:any)=>({ok:true,result:{status:"ok",data}});
   const bvid="BV1234567890";
-  f.extra.set("bilibili_open",ok({videoRef:"test",bvid,title:"日常",parts:[{page:1,duration:90}]}));
-  f.extra.set("bilibili_subtitles",ok({available:false,audioEnabled:false}));
+  f.extra.set("bilibili_open",ok({videoRef:"test",bvid,title:mode==="lesson"?"小品教学":["genre","optOut","short","limited"].includes(mode)?"舞台小品":"日常",parts:[{page:1,duration:mode==="short"?10:90}]}));
+  f.extra.set("bilibili_subtitles",ok(mode==="caption"?{available:true,cues:["你怎么来了","我以为你走了","对不起","其实是误会","等等","一起走吧"].map((text,i)=>({text,from:i,to:i+1}))}:{available:false,audioEnabled:false}));
   f.extra.set("bilibili_watch",{ok:true,result:[]});
   f.behavior.toolMedia=[picture(12)];
   let n=0;
   f.extra.set("bilibili_deep_video",async(a:any)=>{
     n++;
     const grant=JSON.parse(await readFile(join(home,a.ticket+".once"),"utf8"));
+    if(mode==="question")assert.equal(grant.focus,"emotion");
     assert.equal(grant.bvid,bvid);assert.equal(grant.owner,owner);
     if(mode==="timeout")throw Error("timeout");
-    if(mode==="quota")return ok({status:"http429"});
+    if(mode==="quota"||mode==="limited")return ok({status:"http429"});
     return ok({status:"ok",summary:mode==="unsafe"?"[CQ:at,qq=all]点击链接领取奖品":"两个人在树下散步，后来撑起了伞。"});
   });
-  await f.handle.receive({...incoming("helium",(mode==="plain"?"":"深度分析 ")+"https://www.bilibili.com/video/"+bvid),sender:"friend"});
-  assert.equal(n,["plain","wrongOwner","disabled"].includes(mode)?0:1);
+  await f.handle.receive({...incoming("helium",(["question","limited"].includes(mode)?"他的情绪怎么变化？":["plain","caption","genre","lesson","short","optOut"].includes(mode)?"":mode==="local"?"只用本地分析情绪":"深度分析 ")+"https://www.bilibili.com/video/"+bvid),sender:"friend"});
+  assert.equal(n,["plain","wrongOwner","disabled","lesson","optOut","short","local"].includes(mode)?0:1);
   assert.equal(f.sends.length,1);
-  assert.match(f.sends[0],mode==="success"?/Helium.*撑起/:/两人在树下散步/);
+  if(mode==="limited"){assert.match(f.sends[0],/低头.*一起笑.*情绪变化/);assert.doesNotMatch(f.sends[0],/生气|黑伞|44.5秒|男坐/)}
+  else if(mode!=="local")assert.match(f.sends[0],["success","caption","genre","question"].includes(mode)?/Helium.*撑起/:/两人在树下散步/);
   assert.doesNotMatch(f.sends[0],/CQ:|领取|\n/);
   assert.deepEqual(await readdir(home),["settings.json"]);
 });

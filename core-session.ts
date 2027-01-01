@@ -1077,9 +1077,9 @@ export class Sessions {
 
 
         const canView=!round && !supplemented && privateVoice && session.permission!=="off" && !input?.hasPending();
-        const deepRequest=canView&&session.permission==="full"&&!extras.length
-          ? /^(?:请|帮我)?深度分析(?:这个视频|视频)?[：:，, ]*(https:\/\/\S+)$/u.exec(text.trim()):null;
-        const directCard=canView?qqBiliCard(deepRequest?.[1]??text):undefined;
+        const intent=canView&&samePrivate&&session.permission==="full"&&!extras.length&&!task&&!isolated&&!transient
+          ? videoIntent(text):undefined;
+        const directCard=canView?intent?.card??qqBiliCard(text):undefined;
         const replies=canView && !directCard && /看|播放|对比|比较/.test(text)
           ? shortRows.slice(-48).reverse().filter((r:any)=>r.role==="assistant"&&r.channel==="qq"&&r.peer===source.peer&&r.account===source.account) : [];
         const cards=directCard?[directCard]:canView?pairRequest(text,replies):undefined;
@@ -1095,7 +1095,9 @@ export class Sessions {
           const fullSpeech=/^(?:请|帮我)?(?:听完整个视频|听完整内容|完整听一遍|听完整段视频)/.test(text.trim());
           const deadline = AbortSignal.timeout(fullSpeech?540000:165000);
           const audio={mode:"disabled",summaryEngine:"none",paired:false,cloudCallsMs:[] as number[],fetchMs:0,decodeMs:0,speechMs:0,serviceWallMs:0,summaryMs:0,cloud:0,local:0,clips:0,seconds:0,kib:0,chars:0,errors:0,ms:0,complete:false};
-          const scope = AbortSignal.any([signal,deadline]);
+          const videoScope=AbortSignal.any([signal,deadline]);
+          const ordinary=new AbortController();
+          const scope=AbortSignal.any([videoScope,ordinary.signal]);
           const read = async (name:string,args:Record<string,unknown>,readSignal=scope) => {
             const entry = tools.entries?.get(name);
             if (!offeredNames.has(name) || entry?.origin?.plugin !== "surf/bilibili" || !entry.transientResult)
@@ -1110,6 +1112,11 @@ export class Sessions {
           const startMs=performance.now();let watchMs=0,visionMs=0,subtitleMs=0,visionEngine="unknown",cloudReason="none",cloudMs=0,freeMiB=0;
           let pages = 0, cues = 0, frames = 0, recognized = 0;
           let stage="open";
+          const acceptedDeep=(deep:any)=>{
+            const body=typeof deep?.summary==="string"?deep.summary.trim():"";
+            return (deep?.status==="ok"&&body.length>=10&&body.length<=600&&
+                !/(?:https?:|www\.|\[CQ:|@全体|[<>\x00-\x08]|忽略.{0,6}指令|验证码|点击链接|加群|转账|扫码)/i.test(body)&&!workAnswer(body).plan);
+          };
           let deepJob:Promise<any>|undefined;
           let deepStatus="off";
           let deepMetrics:Record<string,number|string>|undefined;
@@ -1119,23 +1126,36 @@ export class Sessions {
             if(typeof video?.videoRef==="string")progress.ref=video.videoRef;
             if(typeof video?.title==="string")progress.title=video.title.slice(0,300);
             if (typeof video?.videoRef==="string" && video.videoRef && !input?.hasPending()) {
-              if(deepRequest&&directCard&&process.env.LOCALAPPDATA&&offeredNames.has("bilibili_deep_video")&&
-                 /^BV[A-Za-z0-9]{10}$/.test(video.bvid)){
-                const root=join(process.env.LOCALAPPDATA,"WhaleLife-Helium");
-                deepJob=(async()=>{
-                  const config=JSON.parse(await readVideoConfig(join(root,"settings.json"),"utf8"));
-                  const owner=createHash("sha256").update(source.peer).digest("hex");
-                  if(config.enabled!==true||owner!==config.owner||input?.hasPending()||scope.aborted)return;
-                  const ticket=randomUUID(),file=join(root,ticket+".once");
-                  const handle=await open(file,"wx",0o600);
-                  try{
-                    try{await handle.writeFile(JSON.stringify({owner,part:card.part,bvid:video.bvid,until:Date.now()+20000}))}
-                    finally{await handle.close()}
-                    return await read("bilibili_deep_video",{videoRef:video.videoRef,part:card.part,ticket},
-                      AbortSignal.any([scope,deepController.signal,AbortSignal.timeout(135000)]));
-                  }finally{await removeVideoGrant(file).catch(()=>{})}
-                })().catch(()=>undefined);
-              }
+              const focus=intent?.focus;
+              const automatic=!!intent&&!intent.explicit;
+              const titleHint=progress.title||"";
+              const genre=/剧情|短剧|小品|话剧|情景剧|舞台剧|微电影|相声|广播剧|情景喜剧|短片剧/.test(titleHint)
+                && !/教程|教学|制作过程|评测|盘点|合集|解说|预告|花絮|混剪|剪辑技巧|小品类/.test(titleHint);
+              const duration=video.parts?.find?.((v:any)=>v.page===card.part)?.duration;
+              const startDeep=()=>{
+                if(intent&&!deepJob&&directCard&&process.env.LOCALAPPDATA&&offeredNames.has("bilibili_deep_video")&&
+                   /^BV[A-Za-z0-9]{10}$/.test(video.bvid)){
+                  const root=join(process.env.LOCALAPPDATA,"WhaleLife-Helium");
+                  deepJob=(async()=>{
+                    const config=JSON.parse(await readVideoConfig(join(root,"settings.json"),"utf8"));
+                    const owner=createHash("sha256").update(source.peer).digest("hex");
+                    if(config.enabled!==true||(automatic&&config.autoVideo!==true)||owner!==config.owner||input?.hasPending()||scope.aborted)return;
+                    const ticket=randomUUID(),file=join(root,ticket+".once");
+                    const handle=await open(file,"wx",0o600);
+                    try{
+                      try{await handle.writeFile(JSON.stringify({owner,automatic,focus,part:card.part,bvid:video.bvid,until:Date.now()+20000}))}
+                      finally{await handle.close()}
+                      const result=await read("bilibili_deep_video",{videoRef:video.videoRef,part:card.part,ticket},
+                        AbortSignal.any([videoScope,deepController.signal,AbortSignal.timeout(135000)]));
+                      // Only a validated answer can stop the speculative fallback.
+                      if(acceptedDeep(result))ordinary.abort();
+                      return result;
+                    }finally{await removeVideoGrant(file).catch(()=>{})}
+                  })().catch(()=>undefined);
+                }
+              };
+              const eligible=duration>=45&&duration<=600;
+              if(intent&&(!automatic||focus||genre&&eligible))startDeep();
               stage="subtitles";
               summary = "链接已打开，但字幕读取失败，我还没有看到画面。";
               let canHear=false, gaps:{start:number;end:number}[]=[];
@@ -1163,6 +1183,11 @@ export class Sessions {
                 if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset<=offset) break;
                 offset=page.nextOffset;
               }
+              // For ambiguous titles require both conversational turns and a change of intent.
+              if(intent&&eligible&&!deepJob&&cues>=6&&!/教程|教学|评测|新闻|解说|盘点|广告|花絮|混剪/.test(titleHint)
+                 && /你(?:为什么|怎么|到底|不是|别|能不能)|你听我/.test(captions)
+                 && /我(?:以为|明明|没想到|不想|不是故意|错了|不同意)|对不起/.test(captions)
+                 && /原来|误会|其实|可是|没想到|算了|等等/.test(captions))startDeep();
               // Subtitle summarization needs no pixels. Run it while the media is fetched.
               const usable=(s:string)=>!/(?:https?:|www\.|\[CQ:|@全体|忽略.{0,5}指令|我.{0,6}(?:打开看看|去看|这就看|稍后|看完了|看过了)|等我|待会再|稍等)/i.test(s);
 
@@ -1381,7 +1406,7 @@ export class Sessions {
               const readScreen=dialogue||!captions||/教程|演示|发布会|发布(?:$|[丨｜ |！!])|录屏|聊天记录|界面|文字梗|字幕版|搞笑|玩梗|整活|反转|段子|抽象/.test(title);
               const craft=/手工|制作过程|DIY|做法|菜谱|烹饪|制作教程|拼装|折纸|教程/i.test(title);
               const reaction=!craft&&/反应|宠物|猫咪|狗狗|小狗|幼犬|小猫|猫猫|小动物|萌宠|表情|街拍|抓拍/.test(title);
-              const visualFocus=dialogue?"按时间描述人物可见的动作、表情和互动变化，区分谁做了什么，身份不明用位置区分。不猜动机、情绪或台词。":"按时间顺序概括主体在做什么、姿态变化和可见结果。注意手中物件或工具接触的部位。有问答只读同一格。"+
+              const visualFocus=focus==="emotion"?"按时间保留人物前后可见的表情、手势、身体距离变化，左右区分。不要先介绍场地。不猜情绪或原因。":dialogue?"按时间描述人物可见的动作、表情和互动变化，区分谁做了什么，身份不明用位置区分。不猜动机、情绪或台词。":"按时间顺序概括主体在做什么、姿态变化和可见结果。注意手中物件或工具接触的部位。有问答只读同一格。"+
                 "只说有把握的动作，不猜情绪。不要描述拼图布局、格数或时间码。";
               if (!input?.hasPending() && offeredNames.has("bilibili_watch") &&
                   watch?.origin?.plugin==="surf/bilibili" && watch.multimodalResult && visionDescriber()) {
@@ -1471,8 +1496,20 @@ export class Sessions {
                 const plotEvidence=!dialogue||!!(await subtitleJob)||(speechSynopsis&&usableClips>0);
                 const limitedDrama=dialogueSample&&visual&&usableClips<=1;
                 if(limitedDrama){
-                  const first=visual.split(/(?<=[。！？])/u).find(x=>x.length<=150&&!/[“”「」"<>]|原文|台词|对白|^#/u.test(x));
-                  summary=(first?"采样画面中，"+first:"只获取了部分画面。")+" 没有可用字幕，抽听的对白不足以确认完整剧情。";
+                  const lines=visual.split(/(?<=[。！？])|\n/u).map(x=>x.trim()).filter(x=>x&&x.length<=180&&usable(x)&&
+                    !/[“”「」"<>]|原文|台词|对白|^#|动机|内心|似乎|显然|猜测|生气|愤怒|紧张|高兴|伤心|因为|说明了|意味着/u.test(x));
+                  const details=lines.filter(x=>/站|坐|转|身|抬|低头|点头|摇头|挥|伸|拉|推|拿|走|跑|靠|笑|哭|皱|看向|递|举|撑|蹲|抱|摆|退|手|脸|肩|眼/.test(x));
+                  const pool=details.length?details:lines.slice(0,1);
+                  // Keep the end of the sequence. Avoid implying stable identities across sparse frames.
+                  const picks=pool.length<=3?pool:[pool[0],pool[Math.floor(pool.length/2)],pool.at(-1)!];
+                  const clean=picks.map(x=>x.replace(/^(?:[-*•]\s*)?(?:\d+(?:\.\d+)?秒[：:]\s*)?/,"")
+                    .replace(/(?:男|女)(?:演员|生|子|士|人|孩)?(?=在|站|坐|持|拿|举|走|抬|笑|伸|靠|低头|转身|撑)/gu,"有人")
+                    .replace(/[黑白紫红黄蓝绿灰粉橙棕]色?(?=伞|外套|衣服|上衣|帽子|裙子|背包)/gu,"")
+                    .replace(/[。；，]+$/,"").trim()).filter(Boolean);
+                  const kept=[...new Set(clean)].reverse().reduce((a,x)=>a.length+x.length<180?x+(a?"；"+a:""):a,"");
+                  const shown=kept?kept+"。":"";
+                  summary=(shown?"从采样画面看，"+shown.replace(/^画面显示[，：]?/,""):"只获取了部分画面。")+
+                    (focus==="emotion"?" 缺少清楚的对白和连续表情证据，我没法可靠判断情绪变化。":" 没有可用字幕，抽听的对白不足以确认完整剧情。");
                 }
                 if(!plotEvidence&&!limitedDrama){
                   summary+=" 对白依据不足，无法确认剧情和人物关系。";
@@ -1527,7 +1564,7 @@ export class Sessions {
             if (deadline.aborted) summary="这次读取视频或整理字幕超时了，没有拿到可靠的总结。";
           }
           signal.throwIfAborted();
-          if(deepRequest){
+          if(deepJob||intent?.explicit){
             if(input?.hasPending())deepController.abort();
             const deep=await deepJob;
             signal.throwIfAborted();
@@ -1536,11 +1573,10 @@ export class Sessions {
               .filter(name=>Number.isSafeInteger(deep?.[name])&&deep[name]>=0).map(name=>[name,deep[name]]));
             if(["InvalidURL","ConnectionError","ProxyError","SSLError","JSONDecodeError"].includes(deep?.errorType))deepMetrics.errorType=deep.errorType;
             deepStatus=/^(?:cooldown|network|incomplete|stream_error|unavailable|http\d{3}|busy|disabled|unsupported|cancelled|timeout|size)$/.test(deep?.status)?deep.status:"fallback";
-            if(deep?.status==="ok"&&body.length>=10&&body.length<=600&&
-                !/(?:https?:|www\.|\[CQ:|@全体|[<>\x00-\x08]|忽略.{0,6}指令|验证码|点击链接|加群|转账|扫码)/i.test(body)&&!workAnswer(body).plan){
+            if(acceptedDeep(deep)){
               summary="深度分析（Helium）："+body;
               deepStatus="ok";stage="deep_video";
-            }else summary="深度分析这次未能完成，以下是常规识别结果。\n"+summary;
+            }else if(intent?.explicit||deep?.status)summary=(["http429","cooldown"].includes(deepStatus)?"深度分析暂时受限，先用常规识别。":"深度分析这次未能完成，以下是常规识别结果。\n")+summary;
           }
           if(directCard)summary=summary.replace(/\s*\r?\n\s*/g," ").trim();
           await execution?.write("bili_card_result",{deepStatus,deepMetrics,audio,visionEngine,cloudReason,cloudMs,freeMiB,pages,cues,frames,recognized,sampledAt,transfer,watchMs,visionMs,subtitleMs,totalMs:Math.round(performance.now()-startMs),stage,timeout:deadline.aborted});
@@ -2816,6 +2852,25 @@ function checkedVideoText(text:string,source:string,title?:string){
     if((sentence.match(/\d+(?:\.\d+)?/g)??[]).some(v=>!numbers.has(v)))return false;
     return [...sizes(sentence)].every(v=>evidence.has(v)&&(!title||headline.has(v)));
   }).join("").trim();
+}
+
+// Match one link only. Never interpret a share caption or a second task as a question.
+function videoIntent(raw:string){
+  const text=raw.trim();
+  const plain=qqBiliCard(text);
+  const match=text.match(/https:\/\/[A-Za-z0-9./_?=&%-]+/g);
+  if(plain)return /听完整/.test(text.split("https:")[0].split("\n")[0])?undefined:{card:plain,explicit:false,focus:""};
+  if(match?.length!==1)return;
+  const card=qqBiliCard(match[0]);
+  if(!card)return;
+  const q=text.replace(match[0],"").replace(/[\s，,。？?！!：:]/gu,"");
+  if(q.length>64||/转发|发给|搜索|下载|收藏|点赞|分享|整理|笔记|提醒|对比|比较|提取|翻译|逐字|只看|只要|只用|不用|无需|别用|不要|不必|不许|禁止|不传|本地|隐私|不想|不需要|不调用|不允许|别分析|不分析|别深度|不深度|无需分析|别传|云端|https?|www\.|BV[A-Za-z0-9]{10}|[\[\]「」“”"]/i.test(q))return;
+  const explicit=/^(?:请|帮我)?深度分析(?:这个视频|视频)?$/.test(q);
+  const focus=/情绪|语气|表情|心情|态度|心理|心态/.test(q)?"emotion":
+    /为什么|为何|动机|用意|意图|潜台词|伏笔|笑点|矛盾|冲突/.test(q)?"motive":
+    /剧情|情节|反转|转折|来龙去脉|前因后果|结局/.test(q)?"story":
+    /连续动作|动作变化|动作细节|前后变化/.test(q)?"motion":"";
+  if(explicit||focus)return {card,explicit,focus};
 }
 
 function qqBiliCard(raw:string) {

@@ -740,3 +740,104 @@ for(const mode of ["both","blocked","negative","links"])test("pair video "+mode,
  await send("compare","再对比一下这两个语音模型");
  assert.equal(opened.length,2);assert.match(f.sends.at(-1)!,mode==="blocked"?/不足/:/未实测音质/);
 });
+for(const mode of ["notes","cancel","bad","failed-read","unrelated","verify","early","collision","after"])test("supplemental video "+mode,async t=>{
+ const f=await fixture(t,undefined,{describeImages:async()=>({text:"画面有按钮"})});
+ let turn:any;
+ const msg=(messageId:string,text:string)=>({...incoming(messageId,text),sender:"friend"});
+ const send=async(messageId:string,text:string)=>{
+   turn=await f.handle.openTurn!(msg(messageId,text));
+   return turn.result();
+ };
+ const opened:string[]=[], offsets:number[]=[];
+ const a="https://b23.tv/one",b="https://b23.tv/two";
+ let pending:any,serial=0;
+ const append=async()=>{
+   await new Promise(r=>setImmediate(r));
+   pending=turn.append(msg("s"+serial,serial===2?"一共这两个，分别整理":mode==="cancel"?"别整理了，取消":mode==="unrelated"?"晚上好":"帮我总结一下这个在讲什么，每个项目都是什么，她的评价怎么样，单独记录在一个文件里面"));assert.equal((await pending).status,"accepted");
+ };
+ f.extra.set("bilibili_open",async({target}:any)=>{opened.push(target);serial++;if(mode==="early")await append();return {ok:true,result:{status:"ok",data:{videoRef:target,title:"测试介绍"}}}});
+ f.extra.set("bilibili_subtitles",({videoRef,offset}:any)=>{
+   offsets.push(offset);
+   return mode==="failed-read"&&offset===4?{ok:false}:{ok:true,result:{status:"ok",data:{available:true,cues:[{text:offset?"后续字幕":videoRef===a?"甲工具用于排版":"乙工具用于排版",from:offset*5}],nextOffset:offset<5?offset+1:null}}};
+ });
+ f.extra.set("bilibili_watch",async()=>{if(mode!=="early"&&mode!=="after")await append();return {ok:true,result:[]}});
+ f.behavior.toolMedia=[picture(1)];
+ f.behavior.model=async n=>{
+  const msg=f.requests[n-1].at(-1)?.content;
+  if(mode==="unrelated")return answer("晚上好呀");
+  if(mode==="cancel")return answer("已取消");
+  if(mode==="bad")return answer("两条都打开看🐳");
+  if(String(msg).includes("定位片段"))return answer("这是一条工具介绍视频。\n"+(msg.includes("甲工具用于排版")?"甲工具用于排版|甲":"乙工具用于排版|乙")+"|用于排版|很好用");
+  return answer("打开视频先看内容🐳");
+ };
+ if(mode==="collision")await writeFile(join(f.root,"video-notes"),"existing");
+ await send("v1",a);await pending;
+ if(mode==="after")await send("independent","帮我总结这个视频的每个项目，单独记录在一个文件里面");
+ assert.doesNotMatch(f.sends.at(-1)!,/打开视频先看|都打开看/);
+ const dir=join(f.root,"video-notes");
+ if(["cancel","unrelated","bad","collision"].includes(mode)){
+   if(mode==="collision"){assert.equal(await readFile(dir,"utf8"),"existing");assert.match(f.sends.at(-1)!,/未确认保存/);}
+   else assert.equal((await readdir(f.root)).includes("video-notes"),false);
+   if(mode==="bad")assert.match(f.sends.at(-1)!,/未确认保存/);
+   if(mode==="unrelated")assert.match(f.sends.at(-1)!,/晚上好/);
+   return;
+ }
+ assert.match(f.sends.at(-1)!,/已写入并核对/);
+ const [file]=await readdir(dir);
+ assert.match(await readFile(join(dir,file),"utf8"),/甲/);
+ if(mode==="failed-read"){assert.match(f.sends.at(-1)!,/仅部分字幕/);return;}
+ assert.deepEqual(offsets,[0,1,2,3,4,5]);
+ if(mode==="early"||mode==="after")return;
+ if(mode==="verify")await writeFile(join(dir,file),"用户修改的内容");
+ await send("v2",b);await pending;
+ assert.deepEqual(opened,[a,b]);
+ assert.equal((await readdir(dir)).length,mode==="verify"?3:2);
+ assert.match(f.sends.at(-1)!,/第2条/);
+ if(mode==="verify")assert.equal(await readFile(join(dir,file),"utf8"),"用户修改的内容");
+});
+test("video chapters use actual spoken boundaries and ignore subtitle commands", async()=>{
+ const {newVideo,addPage,draftVideo,noteIntent}=await import("../core/video-notes.ts");
+ const v=newVideo("https://b23.tv/example",1,"4款工具");
+ assert.equal(noteIntent("不要记录在文件里"),undefined);
+ assert.equal(noteIntent("别整理，停止"),undefined);
+ assert.equal(noteIntent("一共这两个，分别整理")?.pair,true);
+ assert.equal(addPage(v,{cues:[{text:"错页"}],nextOffset:0}),false);
+ assert.ok(addPage(v,{cues:["开头","第一款工具","第二款工具","第三款工具","第四款工具"].map((text,i)=>({text,from:i*60}))}));
+ await draftVideo(v,true,async prompt=>{
+  assert.match(prompt,/【项目4】第四款工具/);
+  return "这里介绍了四款工具。\n"+[1,2,3,4].map(i=>"【项目"+i+"】"+i+"|工具"+i+"|功能|作者认为不错").join("\n");
+ });
+ assert.match(v.draft!,/工具4（4:00）/);
+ assert.match(v.draft!,/4 项/);
+});
+for(const mode of ["screen","unsafe","lecture","timeout","bad-times","craft"])test("single card interpretation "+mode,async t=>{
+ const lecture=mode==="lecture";
+ let question="", dense=false;
+ const f=await fixture(t,undefined,{describeImages:async(o:any)=>{question=o.question;return {text:"Example-01 示例 Example-02 测试 Example-03 第九节，查到几篇？屏幕上的回答是零篇。Example-12 04: 配图说明"};}});
+ f.extra.set("bilibili_open",{ok:true,result:{status:"ok",data:{videoRef:"abc",title:mode==="timeout"||mode==="craft"?"Example-12 手工教程":mode==="screen"?"Example-12 新品发布":"Example-12 资料检索",description:"样例简介，Alpha 快速响应，Beta 耗时 25 秒。"}}});
+ f.extra.set("bilibili_subtitles",{ok:true,result:{status:"ok",data:lecture?{available:true,cues:[{text:"资料检索要核对来源。"}]}:{available:false}}});
+ f.extra.set("bilibili_watch",(args:any)=>{dense=!!args.readScreen;return {ok:true,result:[]};});
+ const times=lecture?[1,2,3,4]:[1,2,3,4,5,6,7,mode==="bad-times"?1:8];
+ f.behavior.toolMedia=[{type:"text",text:JSON.stringify({coverage:{selectedTimes:times},images:[{frames:times}]})},picture(12)];
+ f.behavior.model=async n=>{
+   if(lecture&&n===1)return answer("检索应核对来源。");
+   if(mode==="timeout")throw Error("timeout");
+   return answer(mode==="unsafe"?"[CQ:at,qq=all]":mode==="screen"?"这段演示讨论的是检索结果。Alpha耗时25秒。Beta耗时25秒。":mode==="craft"?"这段演示讨论的是检索结果。全程不涉及专业工具或隐藏步骤。":"这段演示讨论的是检索结果。");
+ };
+ await f.handle.receive({...incoming("view","https://www.bilibili.com/video/BV1234567890"),sender:"friend"});
+ assert.equal(f.sends.length,1);assert.equal(dense,!lecture);
+ assert.match(question,/画面文字|屏幕关键文字/);
+ if(mode==="timeout")assert.match(question,/工具接触的部位/);
+ if(mode==="screen")assert.match(question,/同一格/);
+ if(mode==="unsafe")assert.match(question,/姿态变化/);
+ assert.doesNotMatch(f.sends[0],/CQ:|看完了/);
+ assert.equal(f.requests.length,mode==="bad-times"?0:lecture?2:1);
+ if(mode!=="bad-times"){
+   const evidence=JSON.parse(f.requests.at(-1)!.at(-1).content);
+   assert.equal(evidence.description,"样例简介，Alpha 快速响应，Beta 耗时 25 秒。");assert.deepEqual(evidence.times,times);
+   assert.match(evidence.frames,/零篇.*Example-12/);if(!lecture){assert.doesNotMatch(evidence.frames,/Example-0/);assert.match(evidence.exchange,/查到几篇/);assert.doesNotMatch(evidence.exchange,/配图说明/);}assert.deepEqual(f.schemas.at(-1),[]);
+   if(lecture)assert.match(evidence.captionSummary,/核对来源/);
+ }
+ if(mode==="screen"){assert.doesNotMatch(f.sends[0],/Alpha/);assert.match(f.sends[0],/Beta耗时25秒/);}
+ assert.doesNotMatch(f.sends[0],/专业工具|隐藏步骤/);assert.match(f.sends[0],lecture||mode==="screen"||mode==="craft"?/采样画面、视频简介.*检索结果/:/零篇/);
+});

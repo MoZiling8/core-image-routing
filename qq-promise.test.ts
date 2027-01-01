@@ -54,7 +54,7 @@ async function fixture(t: TestContext, diagnosticDirectory?: string, vision?: an
   };
   const extra = new Map<string,any>();
   const tools = {
-    entries: new Map<string,any>([["qq_send_gallery",{origin:{plugin:"qq"}}],["gallery_search",{origin:{plugin:"gallery"}}],["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
+    entries: new Map<string,any>([["bilibili_search",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_send_gallery",{origin:{plugin:"qq"}}],["gallery_search",{origin:{plugin:"gallery"}}],["autonomy_schedule",{origin:{plugin:"autonomy"}}],["autonomy_intents",{origin:{plugin:"autonomy"}}],["surf_read",{origin:{plugin:"surf"},transientResult:true}],["bilibili_transcribe_pair",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_transcribe",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_watch",{origin:{plugin:"surf/bilibili"},multimodalResult:true}],["bilibili_open",{origin:{plugin:"surf/bilibili"},transientResult:true}],["bilibili_subtitles",{origin:{plugin:"surf/bilibili"},transientResult:true}],["qq_say",{origin:{plugin:"voice/speak"}}],["voice_status",{origin:{plugin:"voice"}}],["studio_status",{origin:{plugin:"studio"}}],["vision_status",{origin:{plugin:"vision"}}],["bilibili_status",{origin:{plugin:"surf/bilibili"}}]]),
     list: () => [...[...extra.keys()].map(name=>({type:"function",function:{name,...(extra.size>=24?{description:"test".repeat(150)}:{})}})),{type:"function",function:{name:"qq_acknowledge"}},{ type: "function", function: { name: "vision_status", parameters: { type: "object" } } }],
     call: async (name:string,args:any) => { effects++; if(typeof extra.get(name)==="function")return extra.get(name)(args);return extra.get(name) ?? { ok: true, result: "written" }; },
     multimodal: () => behavior.toolMedia.length ? { content: behavior.toolMedia, signal: new AbortController().signal } : undefined,
@@ -693,4 +693,31 @@ for(const mode of ["sent","partial","question"])test("caption receipt "+mode,asy
  assert.equal(f.effects(),1);
  assert.equal(f.sends.length,mode==="sent"?0:1);
  assert.equal(f.requests.length,mode==="sent"?1:2);
+});
+
+for(const [q,steps,hits] of [
+ ["你去B站看看甲项目和乙项目",1,2],
+ ["麻烦上哔哩哔哩搜一下示范甲",1,1],
+ ["请去B站看看甲项目、乙项目、丙项目",1,3]
+] as const)test("commitment registered platform "+q,async t=>{
+ const f=await fixture(t);
+ const called:string[]=[];
+ f.extra.set("bilibili_search",(args:any)=>{called.push(args.query);return {ok:true,result:{items:[{title:args.query,url:"https://www.bilibili.com/video/BV1234567890"}]}}});
+ f.behavior.model=async()=>answer("根据本轮搜索返回的标题，找到相关视频。");
+ await f.handle.receive(incoming("named",q));
+ assert.equal(f.requests.length,0);assert.equal(new Set(called).size,hits);assert.equal(f.effects(),hits);
+ assert.ok(called.every(t=>f.sends[0].includes(t)));assert.match(f.sends[0],/未播放/);
+});
+for(const q of ["明天提醒我去B站看看甲和乙","我在B站看过这段视频","翻译“你去B站看看甲项目”","你觉得B站怎么样","不要去B站搜索","我想让你陪我聊天","假如去B站看看会怎样"])test("commitment leave chat "+q,async t=>{
+ const f=await fixture(t);f.extra.set("bilibili_search",resultOk);
+ f.behavior.model=async()=>answer("好的");
+ await f.handle.receive(incoming("chat",q));assert.equal(f.effects(),0);assert.equal(f.requests.length,1);assert.equal(f.sends[0],"好的");
+});
+for(const mode of ["plan","false","failure","empty","mixed","unknown"])test("commitment verdict "+mode,async t=>{
+ const f=await fixture(t);
+ f.extra.set("bilibili_search",({query}:any)=>mode==="failure"||mode==="mixed"&&query==="乙"?{ok:false}:{ok:true,result:{items:mode==="empty"?[]:[{title:"match",url:"https://www.bilibili.com/video/test"}]}});
+ f.behavior.model=async()=>answer(mode==="plan"||mode==="unknown"?"我马上去搜一下":"已经全部完成了");
+ await f.handle.receive(incoming("verdict",mode==="unknown"?"帮我去远方瞧瞧活动": "你去B站看看甲和乙"));
+ assert.equal(f.effects(),mode==="unknown"?0:2);assert.ok(f.requests.length<=2);
+ if(mode!=="false")assert.doesNotMatch(f.sends[0],/马上去搜|已经全部完成/);
 });

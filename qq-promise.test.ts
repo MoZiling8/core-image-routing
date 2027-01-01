@@ -278,11 +278,11 @@ for(const mode of ["both","overview","silent","failed","noFrames","plain","mixed
  else assert.match(f.sends[0],/没有可用字幕.*采样画面/);
 });
 
-for(const mode of ["skip","disabled","sample","gaps","silent","error","full","partial"])test("video audio "+mode,async t=>{
+for(const mode of ["skip","disabled","sample","gaps","silent","error","full","partial","sparse"])test("video audio "+mode,async t=>{
  const f=await fixture(t,undefined,{describeImages:async()=>({text:"树木"})});
  const ok=(data:any)=>({ok:true,result:{status:"ok",data}});
  const full=mode==="full"||mode==="partial";
- f.extra.set("bilibili_open",ok({videoRef:"test",parts:[{page:1,duration:135}]}));
+ f.extra.set("bilibili_open",ok({videoRef:"test",title:mode==="sparse"?"动物反应":"",parts:[{page:1,duration:135}]}));
  const available=mode==="skip"||mode==="gaps"||full;
  f.extra.set("bilibili_subtitles",ok({available,audioEnabled:mode!=="disabled",cues:available?[{text:"山林"}]:[],gaps:mode==="gaps"?[{start:20,end:60}]:[]}));
  f.extra.set("bilibili_watch",{ok:true,result:[]});
@@ -296,6 +296,7 @@ for(const mode of ["skip","disabled","sample","gaps","silent","error","full","pa
  f.behavior.model=async()=>answer("收集树枝。为家人准备晚餐。");
  await f.handle.receive({...incoming("clip",(full?"听完整内容 ":"")+"https://www.bilibili.com/video/BV1234567890/"),sender:"friend"});
  assert.equal(f.sends.length,1);
+ if(mode==="sparse"){assert.deepEqual(seen,[12,60]);assert.match(f.sends[0],/语音零散/);assert.doesNotMatch(f.sends[0],/收集树枝/);return;}
  if(mode==="sample"){assert.doesNotMatch(f.sends[0],/家人/);assert.match(f.sends[0],/收集树枝/);}
  assert.deepEqual(seen,mode==="disabled"||mode==="skip"?[]:mode==="gaps"?[32]:mode==="error"?[12]:mode==="silent"?[12,60]:full?(mode==="full"?[0,59,118]:[0,59]):[12,60,107]);
  assert.match(f.sends[0],mode==="silent"?/未识别到清晰语音/:mode==="full"?/全段转写/:mode==="partial"?/仅完成部分/:mode==="error"?/未能转写/:mode==="gaps"?/空缺处/:mode==="sample"?/抽听片段/:/树木/);
@@ -810,17 +811,18 @@ test("video chapters use actual spoken boundaries and ignore subtitle commands",
  assert.match(v.draft!,/工具4（4:00）/);
  assert.match(v.draft!,/4 项/);
 });
-for(const mode of ["screen","unsafe","lecture","timeout","bad-times","craft"])test("single card interpretation "+mode,async t=>{
+for(const mode of ["screen","unsafe","lecture","timeout","bad-times","craft","reaction","closeup"])test("single card interpretation "+mode,async t=>{
  const lecture=mode==="lecture";
  let question="", dense=false;
- const f=await fixture(t,undefined,{describeImages:async(o:any)=>{question=o.question;return {text:"Example-01 示例 Example-02 测试 Example-03 第九节，查到几篇？屏幕上的回答是零篇。Example-12 04: 配图说明"};}});
- f.extra.set("bilibili_open",{ok:true,result:{status:"ok",data:{videoRef:"abc",title:mode==="timeout"||mode==="craft"?"Example-12 手工教程":mode==="screen"?"Example-12 新品发布":"Example-12 资料检索",description:"样例简介，Alpha 快速响应，Beta 耗时 25 秒。"}}});
+ const f=await fixture(t,undefined,{describeImages:async(o:any)=>{question=o.question;return {text:mode==="closeup"?"双手持牌，亮出红桃8与方块3。":"Example-01 示例 Example-02 测试 Example-03 第九节，查到几篇？屏幕上的回答是零篇。Example-12 04: 配图说明"};}});
+ f.extra.set("bilibili_open",{ok:true,result:{status:"ok",data:{videoRef:"abc",title:mode==="reaction"?"动物反应":mode==="timeout"||mode==="craft"?"Example-12 手工教程":mode==="screen"?"Example-12 新品发布":"Example-12 资料检索",description:"样例简介，Alpha 快速响应，Beta 耗时 25 秒。"}}});
  f.extra.set("bilibili_subtitles",{ok:true,result:{status:"ok",data:lecture?{available:true,cues:[{text:"资料检索要核对来源。"}]}:{available:false}}});
  f.extra.set("bilibili_watch",(args:any)=>{dense=!!args.readScreen;return {ok:true,result:[]};});
  const times=lecture?[1,2,3,4]:[1,2,3,4,5,6,7,mode==="bad-times"?1:8];
  f.behavior.toolMedia=[{type:"text",text:JSON.stringify({coverage:{selectedTimes:times},images:[{frames:times}]})},picture(12)];
  f.behavior.model=async n=>{
    if(lecture&&n===1)return answer("检索应核对来源。");
+   if(mode==="closeup")return answer("手持纸牌，翻动后亮出红桃8和方块3。");
    if(mode==="timeout")throw Error("timeout");
    return answer(mode==="unsafe"?"[CQ:at,qq=all]":mode==="screen"?"这段演示讨论的是检索结果。Alpha耗时25秒。Beta耗时25秒。":mode==="craft"?"这段演示讨论的是检索结果。全程不涉及专业工具或隐藏步骤。":"这段演示讨论的是检索结果。");
  };
@@ -829,12 +831,14 @@ for(const mode of ["screen","unsafe","lecture","timeout","bad-times","craft"])te
  assert.match(question,/画面文字|屏幕关键文字/);
  if(mode==="timeout")assert.match(question,/工具接触的部位/);
  if(mode==="screen")assert.match(question,/同一格/);
- if(mode==="unsafe")assert.match(question,/姿态变化/);
+ if(mode==="unsafe"){assert.match(question,/姿态变化/);assert.match(question,/不猜情绪/);assert.match(question,/手中物件/);}
  assert.doesNotMatch(f.sends[0],/CQ:|看完了/);
  assert.equal(f.requests.length,mode==="bad-times"?0:lecture?2:1);
  if(mode!=="bad-times"){
    const evidence=JSON.parse(f.requests.at(-1)!.at(-1).content);
    assert.equal(evidence.description,"样例简介，Alpha 快速响应，Beta 耗时 25 秒。");assert.deepEqual(evidence.times,times);
+   if(mode==="closeup"){assert.doesNotMatch(evidence.frames,/红桃8|方块3/);assert.match(f.sends[0],/红桃和方块/);return;}
+   if(mode==="reaction"){assert.match(question,/不推断情绪/);assert.match(f.requests[0][0].content,/不猜情绪/);return;}
    assert.match(evidence.frames,/零篇.*Example-12/);if(!lecture){assert.doesNotMatch(evidence.frames,/Example-0/);assert.match(evidence.exchange,/查到几篇/);assert.doesNotMatch(evidence.exchange,/配图说明/);}assert.deepEqual(f.schemas.at(-1),[]);
    if(lecture)assert.match(evidence.captionSummary,/核对来源/);
  }

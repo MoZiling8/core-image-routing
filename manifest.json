@@ -1,6 +1,6 @@
 {
   "module": "core-image-routing",
-  "version": "2027.1.2.1",
+  "version": "2027.1.2.2",
   "files": [
     {
       "source": "core-index.ts",
@@ -25,12 +25,15 @@
     {
       "source": "core-session.ts",
       "path": "core/session.ts",
-      "sha256": "ef8af1f87f06a781a82782127510dc76588a87fa1d2075dd6d76662f4f0c90b9",
+      "sha256": "754a79a9ac630da0075de3e96d409f61443f85457dcbd9db5ca33b49c5a79671",
       "accept": [
+        "754a79a9ac630da0075de3e96d409f61443f85457dcbd9db5ca33b49c5a79671",
         "ef8af1f87f06a781a82782127510dc76588a87fa1d2075dd6d76662f4f0c90b9",
-        "b039994388d046339a40e5ff4fece07e95bb45b5e15ddb7808b1ad381c6b6280",
         "fad2156afe06f8b46e45dfe806f8842ee1ac191a842f2a1afadaa39cabc514e3",
         "7c9085645939e99a3c988d807fbd7f239845d6439d0edf131cbd0c11a6657a3f",
+        "d96a1bed56715344dfb548a11e42faaa22eedac51a9cd48b16cc889b702ad239",
+        "cd4f5d31b608566ed74302094c9940f26ef8fa5a8e9835ca39273fcf914ba637",
+        "b039994388d046339a40e5ff4fece07e95bb45b5e15ddb7808b1ad381c6b6280",
         "6a4db20fb5d571298da1f05f8d7c09f50ac3f737e99c759d6d4416bc64308a4d",
         "c37b1969d088ab820e9d2cc9210642f44e79aa578bf5f4e9450030247840cfbb",
         "38a9f01196da5bb1583f4b73e10cb347a64cbd8d3f3e9fc0217a5e34b330d5a2",
